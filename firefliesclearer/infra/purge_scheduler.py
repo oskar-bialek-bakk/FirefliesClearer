@@ -79,8 +79,8 @@ def compute_next_purge(
     return last_run_finished_at + _TRICKLE_INTERVAL
 
 
-def candidates_for_trickle(*, manifest: Manifest, limit: int) -> list[MeetingRecord]:
-    """Return up to *limit* MeetingRecord rows ready for API delete.
+def candidates_for_trickle(*, manifest: Manifest, limit: int | None) -> list[MeetingRecord]:
+    """Return up to *limit* MeetingRecord rows ready for API delete (None = all).
 
     Order: oldest archived_at first (so a multi-day cleanup drains the
     oldest backlog first). Rows missing ``archived_at`` (legacy data
@@ -95,7 +95,7 @@ def candidates_for_trickle(*, manifest: Manifest, limit: int) -> list[MeetingRec
     not in upstream; the API delete would 404 anyway and the
     auto-reconcile in full sync handles them locally).
     """
-    if limit <= 0:
+    if limit is not None and limit <= 0:
         return []
     eligible_states = (MeetingState.ARCHIVED, MeetingState.DELETED_FAILED)
     candidates: list[MeetingRecord] = []
@@ -105,14 +105,7 @@ def candidates_for_trickle(*, manifest: Manifest, limit: int) -> list[MeetingRec
             if rec is None or rec.source_state == "gone":
                 continue
             candidates.append(rec)
-    # Rows refused by the delete guard go last, so they cannot starve the rest.
-    candidates.sort(
-        key=lambda r: (
-            (r.last_error or "").startswith(DELETE_REFUSED),
-            r.archived_at is None,
-            r.archived_at or r.meeting_date,
-        )
-    )
+    candidates.sort(key=lambda r: (r.archived_at is None, r.archived_at or r.meeting_date))
     return candidates[:limit]
 
 
@@ -145,12 +138,16 @@ async def run_one_trickle(
     might run (sync, archive). Per-meeting failures other than rate-limit
     are logged but do not abort the loop.
     """
-    candidates = candidates_for_trickle(manifest=manifest, limit=limit)
+    # *limit* caps API calls. Rows the delete guard refuses cost none, so they
+    # are skipped over instead of using up the day's allowance.
+    candidates = candidates_for_trickle(manifest=manifest, limit=None if limit > 0 else 0)
     if not candidates:
         return (0, 0)
     deleted = 0
     attempted = 0
     for rec in candidates:
+        if attempted >= limit:
+            break
         attempted += 1
         meeting = _record_to_meeting(rec)
         try:
@@ -158,6 +155,8 @@ async def run_one_trickle(
                 if outcome.state is MeetingState.DELETED:
                     deleted += 1
                 else:
+                    if (outcome.error or "").startswith(DELETE_REFUSED):
+                        attempted -= 1
                     logger.info(
                         "purge_trickle: %s did not delete (state=%s, error=%s)",
                         rec.meeting_id,

@@ -9,7 +9,7 @@ import typer
 from firefliesclearer.cli import _common
 from firefliesclearer.cli.app import app
 from firefliesclearer.infra.archive_mover import meeting_folders, move_archive
-from firefliesclearer.infra.config import user_config_path
+from firefliesclearer.infra.config import ConfigError, reject_unknown_settings, user_config_path
 from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.ports.file_durability import LocalDiskDurability
 
@@ -26,7 +26,13 @@ def move_archive_command(
 ) -> None:
     """Move archived meetings from root_dir to [archive] storage_dir."""
     _common.use_utf8_output()
-    _move(config or user_config_path(), apply, delete_source, upload_timeout_minutes)
+    config_path = config or user_config_path()
+    try:
+        reject_unknown_settings(config_path)
+        _move(config_path, apply, delete_source, upload_timeout_minutes)
+    except ConfigError as exc:
+        typer.echo(f"CONFIG: {exc}")
+        raise typer.Exit(code=2) from exc
 
 
 def _move(config_path: Path, apply: bool, delete_source: bool, timeout_minutes: int) -> None:

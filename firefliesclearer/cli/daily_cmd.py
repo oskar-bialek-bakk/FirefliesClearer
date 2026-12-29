@@ -8,10 +8,9 @@ import tomllib
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import typer
-from pydantic import BaseModel
 
 from firefliesclearer.application.daily_cleanup_service import (
     DailyCleanupService,
@@ -30,14 +29,7 @@ from firefliesclearer.core.rules import Rule
 from firefliesclearer.core.sync_types import SyncMode, SyncTrigger
 from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
-from firefliesclearer.infra.config import (
-    ArchiveConfig,
-    ConfigError,
-    DailyConfig,
-    Preset,
-    ScanFiltersModel,
-    user_config_path,
-)
+from firefliesclearer.infra.config import ConfigError, reject_unknown_settings, user_config_path
 from firefliesclearer.infra.log_retention import sweep_old_logs
 from firefliesclearer.infra.logging import setup_logging
 from firefliesclearer.infra.onedrive import OneDriveDurability
@@ -72,6 +64,7 @@ def daily(
 
 
 async def _daily(config_path: Path, *, apply: bool) -> None:
+    reject_unknown_settings(config_path)
     deps = _common.build_deps(config_override=config_path)
     cfg = deps.config
     cleanup, trash = _load_filters(config_path, cfg.daily.cleanup_preset, cfg.daily.trash_preset)
@@ -135,7 +128,6 @@ async def _daily(config_path: Path, *, apply: bool) -> None:
 def _load_filters(
     config_path: Path, cleanup_name: str | None, trash_name: str | None
 ) -> tuple[ScanFilters, ScanFilters | None]:
-    _reject_unknown_keys(config_path, [name for name in (cleanup_name, trash_name) if name])
     presets = PresetService(config_path)
     try:
         cleanup = presets.get(cleanup_name) if cleanup_name else presets.get_default()
@@ -164,26 +156,6 @@ def _load_filters(
         )
     assert filters[0] is not None
     return filters[0], filters[1]
-
-
-def _reject_unknown_keys(config_path: Path, preset_names: list[str]) -> None:
-    """A misspelled setting is otherwise ignored, which could widen a deletion."""
-    with open(config_path, "rb") as f:
-        raw = tomllib.load(f)
-    names = {name.lower() for name in preset_names}
-    sections: list[tuple[str, dict[str, Any], type[BaseModel]]] = [
-        ("archive", raw.get("archive", {}), ArchiveConfig),
-        ("daily", raw.get("daily", {}), DailyConfig),
-    ]
-    for preset in raw.get("presets", []):
-        if preset.get("default") or str(preset.get("name", "")).lower() in names:
-            label = f"preset {preset.get('name')!r}"
-            sections.append((label, preset, Preset))
-            sections.append((f"{label} filters", preset.get("filters", {}), ScanFiltersModel))
-    for label, values, model in sections:
-        unknown = sorted(set(values) - set(model.model_fields))
-        if unknown:
-            raise ConfigError(f"unknown setting in {label}: {', '.join(unknown)}")
 
 
 def _uses_unreliable_fields(filters: ScanFilters) -> bool:

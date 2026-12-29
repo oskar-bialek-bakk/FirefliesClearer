@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -301,10 +302,20 @@ async def test_scheduler_fires_immediately_on_first_loop(manifest_db):
     assert svc.calls == ["m1"]
 
 
-def test_refused_rows_do_not_starve_the_others(manifest_db):
-    for mid, days in (("refused", 90), ("fine", 40)):
+async def test_refused_rows_do_not_use_up_the_daily_limit(manifest_db):
+    for mid, days in (("refused", 90), ("fine", 40), ("later", 30)):
         manifest_db.upsert_known(_meeting(mid, days), at=NOW)
         _walk_to_archived(manifest_db, mid, at=NOW - timedelta(days=days))
-    manifest_db.set_last_error("refused", "not deleted: damaged")
-    result = candidates_for_trickle(manifest=manifest_db, limit=1)
-    assert [r.meeting_id for r in result] == ["fine"]
+        manifest_db.set_last_error(mid, "not deleted: not uploaded")
+    called: list[str] = []
+
+    class Service:
+        async def purge_meetings(self, meetings):
+            for m in meetings:
+                called.append(m.meeting_id)
+                refused = m.meeting_id == "refused"
+                state = MeetingState.ARCHIVED if refused else MeetingState.DELETED
+                yield SimpleNamespace(state=state, error="not deleted: x" if refused else None)
+
+    result = await run_one_trickle(purge_service=Service(), manifest=manifest_db, limit=1)
+    assert called == ["refused", "fine"] and result == (1, 1)

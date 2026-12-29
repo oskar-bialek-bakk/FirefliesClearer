@@ -208,6 +208,41 @@ def load_config(
         raise ConfigError(str(e)) from e
 
 
+def reject_unknown_settings(path: Path) -> None:
+    """Raise ConfigError for any section or setting the app does not know.
+
+    ``load_config`` ignores them, which is fine for the web app but not for
+    commands that delete unattended: a typo could switch a safeguard off.
+    """
+    raw = _read_toml(path)
+    # Free-form or legacy sections, not read by the deleting commands.
+    ignored = {"rules", "defaults"}
+    sections: list[tuple[str, Any, type[BaseModel]]] = [("the config", raw, AppConfig)]
+    for name, model in (
+        ("fireflies", FirefliesConfig),
+        ("archive", ArchiveConfig),
+        ("run", RunConfig),
+        ("sync", SyncConfig),
+        ("daily", DailyConfig),
+    ):
+        sections.append((f"[{name}]", raw.get(name, {}), model))
+    presets = raw.get("presets", [])
+    if not isinstance(presets, list):
+        raise ConfigError("presets must be a list")
+    for preset in presets:
+        sections.append(("a preset", preset, Preset))
+        filters = preset.get("filters", {}) if isinstance(preset, dict) else {}
+        sections.append(("preset filters", filters, ScanFiltersModel))
+    for label, values, known in sections:
+        if not isinstance(values, dict):
+            raise ConfigError(f"{label} must be a table")
+        unknown = sorted(
+            set(values) - set(known.model_fields) - (ignored if values is raw else set())
+        )
+        if unknown:
+            raise ConfigError(f"unknown setting in {label}: {', '.join(unknown)}")
+
+
 def write_config(cfg: AppConfig, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # ``exclude_none`` is mandatory: tomli_w cannot serialize Python None

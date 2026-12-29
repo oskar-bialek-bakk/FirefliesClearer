@@ -142,6 +142,7 @@ def test_failure_gives_exit_code_1(client, config):
         ("older_than_days = 30", "no_transcript = false"),
         ("[daily]", "[daily]\nmin_age_days = 20"),
         ("[daily]", "[daily]\nmin_age_day = 60"),
+        ("[daily]", "[daliy]"),
         ("[archive]", "[archive]\nrequire_cloud_synk = true"),
         ("title_contains", "title_contain"),
         ("older_than_days = 30", "older_than_days = 1000000"),
@@ -209,3 +210,12 @@ def test_config_in_a_wrong_encoding_is_a_config_error(client, config):
     config.write_bytes(config.read_bytes() + "# \u017c".encode("cp1250"))
     result = _run(config, "daily", "--apply")
     assert result.exit_code == 2 and "CONFIG" in result.output
+
+
+def test_move_archive_refuses_a_misspelled_safeguard(client, config):
+    text = config.read_text(encoding="utf-8")
+    config.write_text(
+        text.replace("[archive]", "[archive]\nrequire_cloud_synk = true"), encoding="utf-8"
+    )
+    result = _run(config, "move-archive", "--apply", "--delete-source")
+    assert result.exit_code == 2 and "require_cloud_synk" in result.output
