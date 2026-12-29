@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - Unreleased
 
 ### Added
+- `firefliesclearer daily [--apply]`: unattended cleanup within a daily request budget. Deletes the trash preset without an archive, archives and deletes the rest, never touches meetings younger than 21 days.
+- `[archive] storage_dir` and `require_cloud_sync`: keep meeting files in a OneDrive folder and delete from Fireflies only after the upload is confirmed.
+- `firefliesclearer move-archive`: move existing archives to `storage_dir` with checksum verification.
 - **Local cache** (`[sync]` config section). FirefliesClearer keeps a SQLite mirror of your Fireflies meetings in `manifest.db` so the cleanup wizard works offline and during rate-limit windows. Periodic background sync every 6 h, weekly full reconciliation at 03:00 local; archive downloads and deletes still go to the live API.
 - `firefliesclearer sync [--full]` — run a one-shot sync from the CLI. Useful for cron jobs that don't keep `serve` running. `--dry-run` prints the plan without making API calls.
 - Sync controls UI: **Sync now** button on the cleanup wizard's review toolbar, persistent banner on dashboard + review page (idle / running / partial / failed), **Full re-sync** button on the settings page.
@@ -15,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One-time opt-in banner on the dashboard for v2.0 users; persists `sync.opt_in_dismissed = true` if dismissed.
 
 ### Changed
+- `archive`, `purge`, `run --apply` and `sync` exit with code 2 while `serve` or another of these commands is running.
+- An incomplete answer when downloading a meeting is now a failed fetch, not an archive with missing parts.
 - Fresh installs: `[sync] enabled = true` by default. The setup wizard writes the section automatically.
 - The cleanup wizard's read path is **always** served by the local cache (`ManifestBackedRepository`). The `[sync] enabled` flag now only controls whether the background scheduler runs.
 - Pipeline now treats `MeetingState.KNOWN` rows the same as failed-state rows: transition to `PENDING`, then archive. Required after the read flip so cached-but-not-archived meetings can move through the apply flow.

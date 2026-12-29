@@ -17,9 +17,9 @@ from firefliesclearer.cli._common import console
 from firefliesclearer.cli.app import app
 from firefliesclearer.infra.config import user_config_path
 from firefliesclearer.infra.fireflies_client import FirefliesClient
+from firefliesclearer.infra.lockfile import AnotherInstanceRunningError, LockFile
 from firefliesclearer.infra.log_retention import sweep_old_logs
 from firefliesclearer.web.app import create_app
-from firefliesclearer.web.lockfile import AnotherInstanceRunningError, LockFile
 
 
 @app.command()

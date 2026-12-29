@@ -13,8 +13,10 @@ from fastapi import HTTPException, Request
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
 from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
 from firefliesclearer.infra.config import load_config
+from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
 from firefliesclearer.infra.system_clock import SystemClock
 from firefliesclearer.web.lifecycle import HeartbeatTracker, ShutdownCoordinator
@@ -108,7 +110,10 @@ async def get_deps(request: Request) -> SimpleNamespace:
     manifest = Manifest.open(archive_root / "manifest.db")
     client = repo_factory(config.fireflies.api_key)
     clock = SystemClock()
-    archiver = Archiver(archive_root=archive_root)
+    archiver = Archiver(
+        archive_root=config.archive.files_root,
+        staging_root=archive_root / "staging" if config.archive.storage_dir else None,
+    )
     renderer = ReportlabSummaryRenderer()
     # user_email lazy-resolve: existing configs (pre-Phase-6) don't have
     # ``[fireflies] user_email`` set; rather than force the user to re-run
@@ -125,6 +130,9 @@ async def get_deps(request: Request) -> SimpleNamespace:
         renderer=renderer,
         clock=clock,
         user_email=user_email,
+        delete_guard=(
+            ArchiveGuard(OneDriveDurability()) if config.archive.require_cloud_sync else None
+        ),
     )
     # Phase 6: cache adapter is unconditional. The [sync] flag now only
     # controls whether the scheduler runs (see below). The read path is

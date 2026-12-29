@@ -36,8 +36,10 @@ def main(
 # Side-effect imports register commands when each is implemented.
 from firefliesclearer.cli import (  # noqa: E402,F401
     archive_cmd,
+    daily_cmd,
     history_cmd,
     init_cmd,
+    move_archive_cmd,
     purge_cmd,
     run_cmd,
     scan_cmd,

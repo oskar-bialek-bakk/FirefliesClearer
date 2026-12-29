@@ -330,6 +330,19 @@ class Manifest:
             (source_state, meeting_id),
         )
 
+    def set_last_error(self, meeting_id: str, error: str) -> None:
+        """Record a failure that does not change the row's state."""
+        self._conn.execute(
+            "UPDATE meetings SET last_error = ? WHERE meeting_id = ?", (error, meeting_id)
+        )
+
+    def set_archive_path(self, meeting_id: str, archive_path: str) -> None:
+        """Point a row at a relocated archive directory. No-op for unknown ids."""
+        self._conn.execute(
+            "UPDATE meetings SET archive_path = ? WHERE meeting_id = ?",
+            (archive_path, meeting_id),
+        )
+
     def update_cache_fields(self, meeting: Meeting, *, at: datetime) -> bool:
         """Refresh a row's snapshot columns. Returns True if any field changed.
 

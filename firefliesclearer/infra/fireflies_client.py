@@ -6,13 +6,13 @@ import asyncio
 import email.utils
 import logging
 import random
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
-from firefliesclearer.core.models import ArtifactBundle, Meeting
+from firefliesclearer.core.models import UNTITLED, ArtifactBundle, Meeting
 from firefliesclearer.ports.meeting_repository import MeetingFilter
 
 logger = logging.getLogger(__name__)
@@ -149,6 +149,8 @@ class FirefliesClient:
         self._retry_base = retry_base_seconds
         self._page_size = page_size
         self._timeout = timeout_seconds
+        # Called before every HTTP attempt, retries included; may raise to stop.
+        self.on_request: Callable[[], None] | None = None
 
     async def list_meetings(self, filter: MeetingFilter) -> AsyncIterator[Meeting]:
         skip = 0
@@ -295,6 +297,8 @@ class FirefliesClient:
                 op,
                 attempt,
             )
+            if self.on_request is not None:
+                self.on_request()
             try:
                 resp = await client.post(self._endpoint, json=body)
             except httpx.TimeoutException as e:
@@ -374,6 +378,13 @@ class FirefliesClient:
                 if data.get("data") is not None and _errors_are_tolerable_field_failures(
                     data["errors"]
                 ):
+                    if op == "fetch_artifacts":
+                        # An archive missing its summary or audio must never
+                        # count as a backup, so a partial answer is a failure.
+                        raise TransientServerError(
+                            "Fireflies returned an incomplete meeting (fields: "
+                            f"{sorted(_tolerable_error_field_names(data['errors']))})."
+                        )
                     logger.warning(
                         "fireflies_request op=%s tolerated=%d field-level errors (fields=%s)",
                         op,
@@ -453,7 +464,7 @@ def _meeting_from_raw(raw: dict[str, Any]) -> Meeting:
     participants = raw.get("participants") or []
     return Meeting(
         meeting_id=raw["id"],
-        title=raw.get("title") or "(untitled)",
+        title=raw.get("title") or UNTITLED,
         meeting_date=_parse_date(raw["date"]),
         duration_minutes=float(raw.get("duration") or 0.0),
         host_email=raw.get("host_email") or raw.get("organizer_email") or "",

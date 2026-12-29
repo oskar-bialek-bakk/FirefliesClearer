@@ -77,7 +77,8 @@ def _classify_row_kind(audit: AuditService, record: HistoryEntry) -> str:
     # state_log entry per meeting) or add a bulk state_log fetch helper.
     """Walk the row's state_log and inspect archive_path. Trash if either:
       * latest reason is ``manual_trash_via_wizard`` (host trash via Step 4
-        mark-deleted), or
+        mark-deleted) or ``scheduled_trash_no_archive`` (host trash deleted
+        by the daily run), or
       * latest reason is ``non_host_no_api_delete`` AND ``archive_path`` is
         NULL (non-host trash auto-marked at Step 3a — distinguished from
         non-host archive rows which DO have an ``archive_path`` set).
@@ -90,7 +91,7 @@ def _classify_row_kind(audit: AuditService, record: HistoryEntry) -> str:
     last = log[-1]
     details = last.details if last.details is not None else {}
     reason = details.get("reason")
-    if reason == "manual_trash_via_wizard":
+    if reason in ("manual_trash_via_wizard", "scheduled_trash_no_archive"):
         return "trash"
     if reason == "non_host_no_api_delete" and record.archive_path is None:
         return "trash"

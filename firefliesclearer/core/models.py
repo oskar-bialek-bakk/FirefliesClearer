@@ -7,6 +7,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+# Stands in for a title Fireflies did not return.
+UNTITLED = "(untitled)"
+
 
 class MeetingState(StrEnum):
     KNOWN = "known"

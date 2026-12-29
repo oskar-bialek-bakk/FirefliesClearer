@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,21 @@ class ArchiveVerificationError(Exception):
     """Raised when a verification target is invalid (e.g., missing dir)."""
 
 
+def archive_problem(archive_dir: Path, expected: Mapping[str, str | None]) -> str | None:
+    """Re-verify an archive on disk; return what is wrong, or None when intact.
+
+    *expected* maps ``audio`` / ``summary`` / ``transcript`` to recorded sha256s.
+    """
+    for name in REQUIRED_FILES:
+        file = archive_dir / name
+        if not file.is_file() or file.stat().st_size == 0:
+            return f"{name} is missing or empty"
+        kind = name.split(".")[0]
+        if kind in expected and sha256_file(file) != expected[kind]:
+            return f"{name} does not match its recorded checksum"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ArchiveResult:
     archive_dir: Path
@@ -36,8 +52,9 @@ class Archiver:
     can patch them per-instance via ``monkeypatch.setattr(archiver, ...)``.
     """
 
-    def __init__(self, *, archive_root: Path) -> None:
+    def __init__(self, *, archive_root: Path, staging_root: Path | None = None) -> None:
         self._root = archive_root
+        self._staging_root = staging_root
 
     def archive(
         self,
@@ -63,9 +80,8 @@ class Archiver:
             raise ArchiveDriftError(f"Canonical dir already exists: {target}")
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f"{meeting.meeting_id}.", dir=target.parent
-        ) as tmpdir:
+        staging = self._staging_dir(target.parent)
+        with tempfile.TemporaryDirectory(prefix=f"{meeting.meeting_id}.", dir=staging) as tmpdir:
             tmp_path = Path(tmpdir)
             self._write_audio(tmp_path, bundle)
             self._write_summary(tmp_path, summary_pdf)
@@ -76,8 +92,17 @@ class Archiver:
                 "summary": sha256_file(tmp_path / "summary.pdf"),
                 "transcript": sha256_file(tmp_path / "transcript.md"),
             }
-            shutil.move(str(tmp_path), str(target))
+            os.rename(tmp_path, target)
         return ArchiveResult(archive_dir=target, sha256s=shas)
+
+    def _staging_dir(self, target_parent: Path) -> Path:
+        """Staging must share a volume with the target, so the rename is atomic."""
+        if self._staging_root is None:
+            return target_parent
+        self._staging_root.mkdir(parents=True, exist_ok=True)
+        if self._staging_root.stat().st_dev != target_parent.stat().st_dev:
+            return target_parent
+        return self._staging_root
 
     def verify(self, archive_dir: Path) -> bool:
         if not archive_dir.exists():

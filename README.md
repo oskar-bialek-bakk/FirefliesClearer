@@ -77,6 +77,34 @@ firefliesclearer run --preset "Old meetings" # use a named preset
 
 > **v1:** the hard-coded `[rules.auto]` block is no longer read by `run`. Create equivalent presets via `firefliesclearer serve` → `/presets`. See [CHANGELOG.md](CHANGELOG.md) for the OR → AND filter-semantics change.
 
+## Unattended daily run
+
+`firefliesclearer daily` shows what the daily run would do, using the local cache only. `firefliesclearer daily --apply` refreshes the meeting list, then:
+
+1. deletes meetings archived on an earlier day,
+2. deletes meetings matching `trash_preset` **without an archive**,
+3. archives and deletes the other meetings matching `cleanup_preset`.
+
+It stops when `max_requests` is used up (Fireflies Pro allows 50 per day) and continues on the next run. Meetings younger than 21 days are never touched, whatever the presets say. The run is skipped while `serve` is open.
+
+```toml
+[archive]
+root_dir = "C:\\Users\\me\\Documents\\firefliesclearer-archive"     # manifest.db and logs, keep it out of OneDrive
+storage_dir = "C:\\Users\\me\\OneDrive - Company\\Fireflies"          # meeting files (optional)
+require_cloud_sync = true                                            # delete only after OneDrive has uploaded the archive
+
+[daily]
+cleanup_preset = "Auto cleanup"   # omit to use the default preset
+trash_preset = "Daily trash"      # omit to archive everything; when set, both presets may filter only by age and title
+max_requests = 45
+min_age_days = 21                 # cannot be lower than 21
+cloud_sync_timeout_minutes = 20
+```
+
+Exit codes: 0 done or stopped by the limit, 1 something failed, 2 not started.
+
+To move existing archives into `storage_dir`: `firefliesclearer move-archive --apply` copies and compares checksums; add `--delete-source` to remove local folders whose copy is uploaded.
+
 ## Local cache
 
 FirefliesClearer keeps a local SQLite mirror of your Fireflies meetings in `manifest.db` next to your archive root. Periodic background sync (every 6 h, with a weekly full reconciliation at 03:00 local time) keeps it fresh. The cleanup wizard reads from this cache, so filtering and selection stay responsive even when Fireflies is rate-limiting your account. Archive downloads and deletes still go to the live API.
@@ -133,7 +161,7 @@ Presets (saved filter combinations) are managed via `firefliesclearer serve` →
 
 ## Safety guarantees
 
-- Never deletes a meeting unless its archive is verified on disk (existence + non-zero size for each expected file). The sha256 of every file is recorded in the manifest so the audit trail can detect tampering or drift after the fact.
+- Apart from meetings you classify as trash (in the wizard or through `[daily] trash_preset`), never deletes a meeting unless its archive is verified on disk (existence + non-zero size for each expected file). The sha256 of every file is recorded in the manifest so the audit trail can detect tampering or drift after the fact.
 - Per-meeting transactions: one failure never aborts a run.
 - API key is redacted in all logs.
 - `run` defaults to dry-run; `--apply` required for any mutation.

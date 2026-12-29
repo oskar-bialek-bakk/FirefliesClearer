@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from firefliesclearer.web.lockfile import (
+from firefliesclearer.infra.lockfile import (
     AnotherInstanceRunningError,
     LockFile,
 )

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from firefliesclearer.application.setup_service import InvalidApiKeyError
+from firefliesclearer.infra.atomic_toml import write_atomic_toml
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -642,3 +643,16 @@ def test_settings_page_includes_full_resync_button(configured_app_sync_on: Any) 
         assert r.status_code == 200
         assert "Full re-sync" in r.text
         assert 'hx-vals=\'{"mode":"full","trigger":"manual_settings"}\'' in r.text
+
+
+def test_open_archive_folder_prefers_storage_dir(configured_app: Any, tmp_path: Path) -> None:
+    c = _make_client(configured_app)
+    csrf = _csrf(c)
+    cfg_path: Path = configured_app.state.config_path
+    raw = _read_toml(cfg_path)
+    storage = tmp_path / "cloud"
+    storage.mkdir()
+    write_atomic_toml(cfg_path, {**raw, "archive": {**raw["archive"], "storage_dir": str(storage)}})
+    with patch("firefliesclearer.infra.open_folder.subprocess.run") as mock_run:
+        c.post("/settings/open-archive-folder", data={"_csrf": csrf})
+    assert str(storage) in mock_run.call_args[0][0]

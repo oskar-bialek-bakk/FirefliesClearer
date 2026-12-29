@@ -32,6 +32,16 @@ class FirefliesConfig(BaseModel):
 class ArchiveConfig(BaseModel):
     root_dir: Path
     summary_format: Literal["pdf"] = "pdf"
+    # Where meeting files go. ``root_dir`` keeps the SQLite manifest, logs and
+    # selections, which must stay out of a cloud-synced folder.
+    storage_dir: Path | None = None
+    # When True, the daily run deletes an archived meeting from Fireflies only
+    # after OneDrive reports every archived file as uploaded.
+    require_cloud_sync: bool = False
+
+    @property
+    def files_root(self) -> Path:
+        return self.storage_dir if self.storage_dir is not None else self.root_dir
 
 
 class ScanFiltersModel(BaseModel):
@@ -98,6 +108,25 @@ class SyncConfig(BaseModel):
     opt_in_dismissed: bool = False
 
 
+class DailyConfig(BaseModel):
+    """Configuration for the unattended ``firefliesclearer daily`` run.
+
+    cleanup_preset: preset selecting meetings to clean up; None = default preset.
+    trash_preset: preset selecting the subset deleted without an archive;
+        None = archive everything.
+    max_requests: Fireflies requests one run may use (Pro plan allows 50/day).
+    min_age_days: meetings younger than this are never touched, whatever the
+        presets say. Cannot be set below 21.
+    cloud_sync_timeout_minutes: how long to wait for OneDrive uploads.
+    """
+
+    cleanup_preset: str | None = None
+    trash_preset: str | None = None
+    max_requests: int = Field(default=45, ge=1, le=50)
+    min_age_days: int = Field(default=21, ge=21, le=3650)
+    cloud_sync_timeout_minutes: int = Field(default=20, ge=0, le=240)
+
+
 class AppConfig(BaseModel):
     fireflies: FirefliesConfig
     archive: ArchiveConfig
@@ -105,6 +134,7 @@ class AppConfig(BaseModel):
     run: RunConfig = Field(default_factory=RunConfig)
     presets: list[Preset] = Field(default_factory=list)
     sync: SyncConfig = Field(default_factory=SyncConfig)
+    daily: DailyConfig = Field(default_factory=DailyConfig)
 
     @field_validator("rules")
     @classmethod
@@ -123,8 +153,11 @@ class AppConfig(BaseModel):
 def _read_toml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{path} is not valid TOML: {e}") from e
 
 
 def _deep_merge(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
@@ -173,6 +206,41 @@ def load_config(
         return AppConfig.model_validate(merged)
     except ValidationError as e:
         raise ConfigError(str(e)) from e
+
+
+def reject_unknown_settings(path: Path) -> None:
+    """Raise ConfigError for any section or setting the app does not know.
+
+    ``load_config`` ignores them, which is fine for the web app but not for
+    commands that delete unattended: a typo could switch a safeguard off.
+    """
+    raw = _read_toml(path)
+    # Free-form or legacy sections, not read by the deleting commands.
+    ignored = {"rules", "defaults"}
+    sections: list[tuple[str, Any, type[BaseModel]]] = [("the config", raw, AppConfig)]
+    for name, model in (
+        ("fireflies", FirefliesConfig),
+        ("archive", ArchiveConfig),
+        ("run", RunConfig),
+        ("sync", SyncConfig),
+        ("daily", DailyConfig),
+    ):
+        sections.append((f"[{name}]", raw.get(name, {}), model))
+    presets = raw.get("presets", [])
+    if not isinstance(presets, list):
+        raise ConfigError("presets must be a list")
+    for preset in presets:
+        sections.append(("a preset", preset, Preset))
+        filters = preset.get("filters", {}) if isinstance(preset, dict) else {}
+        sections.append(("preset filters", filters, ScanFiltersModel))
+    for label, values, known in sections:
+        if not isinstance(values, dict):
+            raise ConfigError(f"{label} must be a table")
+        unknown = sorted(
+            set(values) - set(known.model_fields) - (ignored if values is raw else set())
+        )
+        if unknown:
+            raise ConfigError(f"unknown setting in {label}: {', '.join(unknown)}")
 
 
 def write_config(cfg: AppConfig, path: Path) -> None:

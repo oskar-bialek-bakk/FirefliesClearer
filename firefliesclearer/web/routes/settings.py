@@ -344,7 +344,8 @@ async def settings_open_archive_folder(request: Request) -> Response:
     """
     cfg_path = _config_path(request)
     raw = _load_raw(cfg_path)
-    archive_root = Path(raw.get("archive", {}).get("root_dir", ""))
+    archive = raw.get("archive", {})
+    archive_root = Path(archive.get("storage_dir") or archive.get("root_dir", ""))
 
     if archive_root and archive_root.is_dir():
         open_folder(archive_root)
