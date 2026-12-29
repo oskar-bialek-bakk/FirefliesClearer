@@ -12,10 +12,10 @@ from firefliesclearer.infra.archive_mover import meeting_folders, move_archive
 from firefliesclearer.infra.config import user_config_path
 from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.ports.file_durability import LocalDiskDurability
-from firefliesclearer.web.lockfile import AnotherInstanceRunningError, LockFile
 
 
 @app.command("move-archive")
+@_common.exclusive("move-archive")
 def move_archive_command(
     apply: bool = typer.Option(False, "--apply", help="Actually copy (default: show the plan)."),
     delete_source: bool = typer.Option(
@@ -26,13 +26,7 @@ def move_archive_command(
 ) -> None:
     """Move archived meetings from root_dir to [archive] storage_dir."""
     _common.use_utf8_output()
-    config_path = config or user_config_path()
-    try:
-        with LockFile(config_path.parent / ".serve.lock").acquire(url="move-archive"):
-            _move(config_path, apply, delete_source, upload_timeout_minutes)
-    except AnotherInstanceRunningError as exc:
-        typer.echo(str(exc))
-        raise typer.Exit(code=2) from exc
+    _move(config or user_config_path(), apply, delete_source, upload_timeout_minutes)
 
 
 def _move(config_path: Path, apply: bool, delete_source: bool, timeout_minutes: int) -> None:

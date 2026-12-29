@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One-time opt-in banner on the dashboard for v2.0 users; persists `sync.opt_in_dismissed = true` if dismissed.
 
 ### Changed
+- `archive`, `purge`, `run --apply` and `sync` exit with code 2 while `serve` or another of these commands is running.
+- An incomplete answer when downloading a meeting is now a failed fetch, not an archive with missing parts.
 - Fresh installs: `[sync] enabled = true` by default. The setup wizard writes the section automatically.
 - The cleanup wizard's read path is **always** served by the local cache (`ManifestBackedRepository`). The `[sync] enabled` flag now only controls whether the background scheduler runs.
 - Pipeline now treats `MeetingState.KNOWN` rows the same as failed-state rows: transition to `PENDING`, then archive. Required after the read flip so cached-but-not-archived meetings can move through the apply flow.

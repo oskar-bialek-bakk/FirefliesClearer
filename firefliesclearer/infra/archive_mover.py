@@ -83,14 +83,15 @@ def move_archive(
 
     waited = 0.0
     for source, target in verified:
-        copies = [target / name for name in (*REQUIRED_FILES, *(p.name for p in source.iterdir()))]
-        while waited < upload_timeout_seconds and not all(map(durability.is_durable, copies)):
-            sleep(_POLL_SECONDS)
-            waited += _POLL_SECONDS
-        if not all(map(durability.is_durable, copies)):
-            report.not_uploaded.append(source)
-            continue
         try:
+            names = (*REQUIRED_FILES, *(p.name for p in source.iterdir()))
+            copies = [target / name for name in names]
+            while waited < upload_timeout_seconds and not all(map(durability.is_durable, copies)):
+                sleep(_POLL_SECONDS)
+                waited += _POLL_SECONDS
+            if not all(map(durability.is_durable, copies)):
+                report.not_uploaded.append(source)
+                continue
             # Both sides may have changed during the upload.
             if _problem(target, source, manifest) or not _same_files(source, target):
                 report.failures.append((source, "source and copy differ, nothing removed"))

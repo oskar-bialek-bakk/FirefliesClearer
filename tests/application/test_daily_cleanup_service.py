@@ -16,7 +16,7 @@ from firefliesclearer.application.purge_service import PurgeService
 from firefliesclearer.application.scan_service import ScanFilters
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
-from firefliesclearer.core.models import Meeting, MeetingState
+from firefliesclearer.core.models import UNTITLED, Meeting, MeetingState
 from firefliesclearer.core.pipeline import Pipeline
 from firefliesclearer.infra import archive_guard
 from firefliesclearer.infra.archive_guard import ArchiveGuard
@@ -333,3 +333,10 @@ async def test_guard_refusal_reaches_the_purge_outcome(tmp_path):
     service = PurgeService(pipeline=env.pipeline, manifest=env.manifest)
     outcomes = [o async for o in service.purge_meetings([_meeting("w", 40)])]
     assert "not uploaded" in (outcomes[0].error or "")
+
+
+async def test_meeting_without_a_known_title_is_never_trash(tmp_path):
+    env = Env(tmp_path, [_meeting("u", 40, title=UNTITLED)])
+    by_age = ScanFilters(older_than_days=30)
+    await env.run(by_age, by_age)
+    assert env.client.fetched == ["u"]

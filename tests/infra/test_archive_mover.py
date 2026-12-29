@@ -180,3 +180,16 @@ def test_extra_file_not_uploaded_keeps_the_source(tmp_path):
     (env.folders[0] / "notes.txt").write_text("mine")
     report = env.move(durability=Uploaded(missing="notes.txt"))
     assert (env.folders[0] / "notes.txt").exists() and len(report.not_uploaded) == 1
+
+
+def test_unreadable_copy_does_not_stop_the_rest(tmp_path):
+    env = Env(tmp_path)
+
+    class Locked(Uploaded):
+        def is_durable(self, path: Path) -> bool:
+            if "m1" in str(path):
+                raise PermissionError("locked")
+            return True
+
+    report = env.move(durability=Locked())
+    assert (report.removed, len(report.failures)) == (1, 1) and env.folders[0].exists()

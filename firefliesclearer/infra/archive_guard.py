@@ -19,7 +19,10 @@ class ArchiveGuard:
         if not record.archive_path:
             return False
         folder = Path(record.archive_path)
-        return all(self._durability.is_durable(folder / name) for name in REQUIRED_FILES)
+        try:
+            return all(self._durability.is_durable(folder / name) for name in REQUIRED_FILES)
+        except OSError:
+            return False
 
     def damage(self, record: MeetingRecord) -> str | None:
         if not record.archive_path:

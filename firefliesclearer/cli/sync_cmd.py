@@ -18,6 +18,7 @@ from firefliesclearer.cli.app import app
 
 
 @app.command()
+@_common.exclusive("sync", when=lambda o: not o["dry_run"])
 def sync(
     full: bool = typer.Option(False, "--full", help="Run full reconciliation."),
     config: Path | None = typer.Option(None, "--config"),  # noqa: B008

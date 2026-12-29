@@ -20,6 +20,7 @@ from firefliesclearer.web.wizard_session import filters_from_dict
 
 
 @app.command()
+@_common.exclusive("run", when=lambda o: o["apply"])
 def run(
     apply: bool = typer.Option(False, "--apply", help="Actually mutate (default: dry-run)."),
     yes: bool = typer.Option(False, "--yes", help="Skip confirmation prompt above threshold."),

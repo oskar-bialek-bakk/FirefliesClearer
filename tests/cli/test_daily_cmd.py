@@ -13,11 +13,13 @@ import pytest
 import tomli_w
 from typer.testing import CliRunner
 
+from firefliesclearer.application.purge_service import PurgeOutcome
 from firefliesclearer.cli import _common
 from firefliesclearer.cli.app import app
-from firefliesclearer.core.models import Meeting
+from firefliesclearer.cli.purge_cmd import _print_purge_outcomes
+from firefliesclearer.core.models import Meeting, MeetingState
 from firefliesclearer.infra.config import AppConfig, ConfigError, load_config
-from firefliesclearer.web.lockfile import LockFile
+from firefliesclearer.infra.lockfile import LockFile
 from tests.fakes.fake_fireflies_client import FakeFirefliesClient
 
 runner = CliRunner()
@@ -139,6 +141,11 @@ def test_failure_gives_exit_code_1(client, config):
         ("default = true", "default = false"),
         ("older_than_days = 30", "no_transcript = false"),
         ("[daily]", "[daily]\nmin_age_days = 20"),
+        ("[daily]", "[daily]\nmin_age_day = 60"),
+        ("[archive]", "[archive]\nrequire_cloud_synk = true"),
+        ("title_contains", "title_contain"),
+        ("older_than_days = 30", "older_than_days = 1000000"),
+        ("[daily]", "[daily"),
         ("older_than_days = 30", 'title_regex = "("'),
         ("older_than_days = 30", "older_than_days = 30\nno_transcript = true"),
         ("older_than_days = 30", "older_than_days = 30\nduration_below_minutes = 5"),
@@ -174,3 +181,17 @@ def test_move_archive_moves_existing_files(client, config, tmp_path):
     assert result.exit_code == 0, result.output
     assert list((tmp_path / "cloud" / "archive").rglob("audio.mp3"))
     assert not (tmp_path / "db" / "archive" / "2026").exists()
+
+
+@pytest.mark.parametrize("command", [("sync",), ("run", "--apply", "--yes")])
+def test_other_commands_wait_for_their_turn(client, config, command):
+    with LockFile(config.parent / ".serve.lock").acquire(url="daily run"):
+        result = _run(config, *command)
+    assert result.exit_code == 2 and "SKIPPED" in result.output
+    assert client.requests == 0
+
+
+def test_purge_counts_a_refused_deletion_as_failed(capsys):
+    outcome = PurgeOutcome("m", "Title", MeetingState.ARCHIVED, "not deleted: damaged")
+    _print_purge_outcomes([outcome])
+    assert "failed=1" in capsys.readouterr().out

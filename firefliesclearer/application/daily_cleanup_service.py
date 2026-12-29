@@ -19,7 +19,7 @@ from typing import Protocol, cast
 
 from firefliesclearer.application.scan_service import ScanFilters, ScanService
 from firefliesclearer.core.manifest import Manifest, MeetingRecord
-from firefliesclearer.core.models import Meeting, MeetingState
+from firefliesclearer.core.models import UNTITLED, Meeting, MeetingState
 from firefliesclearer.core.pipeline import Pipeline
 from firefliesclearer.core.rules import Rule, RuleEngine
 from firefliesclearer.ports.clock import Clock
@@ -126,6 +126,8 @@ class DailyCleanupService:
             elif (
                 record.state is MeetingState.KNOWN
                 and trash_rules is not None
+                # An unknown title cannot justify deleting without an archive.
+                and meeting.title != UNTITLED
                 and trash_rules.evaluate(meeting, now=now).matched
             ):
                 trashed.append(meeting)
@@ -211,11 +213,16 @@ class DailyCleanupService:
             record = self._manifest.get(meeting.meeting_id)
             if record is None:
                 continue
-            while not self._archive_check.is_uploaded(record) and waited < self._sync_timeout:
+            problem = self._archive_check.damage(record)
+            while (
+                problem is None
+                and not self._archive_check.is_uploaded(record)
+                and waited < self._sync_timeout
+            ):
                 await self._sleep(_POLL_SECONDS)
                 waited += _POLL_SECONDS
-            # Checked after the wait, right before the deletion.
-            problem = self._archive_check.damage(record)
+            # Checked again after the wait, right before the deletion.
+            problem = problem or self._archive_check.damage(record)
             if problem is not None:
                 report.failures.append((meeting, f"archive check: {problem}"))
                 continue

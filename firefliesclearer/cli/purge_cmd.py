@@ -16,6 +16,7 @@ from firefliesclearer.core.pipeline import PipelineMode
 
 
 @app.command()
+@_common.exclusive("purge")
 def purge(
     selection: Path = typer.Option(  # noqa: B008
         ..., "--selection", exists=True, help="Path to selection JSON."
@@ -57,7 +58,7 @@ async def _collect(svc: PurgeService, selection: Path) -> list[PurgeOutcome]:
 
 def _print_purge_outcomes(outcomes: list[PurgeOutcome]) -> None:
     deleted = sum(1 for o in outcomes if o.state.value == "deleted")
-    failed = sum(1 for o in outcomes if o.state.value == "deleted_failed")
-    skipped = sum(1 for o in outcomes if o.state.value not in ("deleted", "deleted_failed"))
+    failed = sum(1 for o in outcomes if o.state.value != "deleted" and o.error)
+    skipped = sum(1 for o in outcomes if o.state.value != "deleted" and not o.error)
     failures = [(o.meeting_id, o.error or o.state.value) for o in outcomes if o.error]
     _print_report_summary(0, failed, skipped, deleted, failures)

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import functools
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from io import TextIOWrapper
 from pathlib import Path
+from typing import Any
 
+import typer
 from rich.console import Console
 
 from firefliesclearer.core.archiver import Archiver
@@ -19,6 +23,7 @@ from firefliesclearer.infra.config import (
     user_config_path,
 )
 from firefliesclearer.infra.fireflies_client import FirefliesClient
+from firefliesclearer.infra.lockfile import AnotherInstanceRunningError, LockFile
 from firefliesclearer.infra.manifest_backed_repo import ManifestBackedRepository
 from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
@@ -33,6 +38,34 @@ def use_utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def exclusive(
+    label: str, *, when: Callable[[dict[str, Any]], bool] = lambda _: True
+) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """Run a command only while no other one (or ``serve``) changes the archive.
+
+    *when* receives the command's options and may skip the lock for dry runs.
+    """
+
+    def decorate(command: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(command)
+        def wrapper(**options: Any) -> None:
+            if not when(options):
+                command(**options)
+                return
+            config_path = options.get("config") or user_config_path()
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with LockFile(config_path.parent / ".serve.lock").acquire(url=label):
+                    command(**options)
+            except AnotherInstanceRunningError as exc:
+                typer.echo(f"SKIPPED: {exc}")
+                raise typer.Exit(code=2) from exc
+
+        return wrapper
+
+    return decorate
 
 
 @dataclass

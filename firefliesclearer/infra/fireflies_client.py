@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from firefliesclearer.core.models import ArtifactBundle, Meeting
+from firefliesclearer.core.models import UNTITLED, ArtifactBundle, Meeting
 from firefliesclearer.ports.meeting_repository import MeetingFilter
 
 logger = logging.getLogger(__name__)
@@ -464,7 +464,7 @@ def _meeting_from_raw(raw: dict[str, Any]) -> Meeting:
     participants = raw.get("participants") or []
     return Meeting(
         meeting_id=raw["id"],
-        title=raw.get("title") or "(untitled)",
+        title=raw.get("title") or UNTITLED,
         meeting_date=_parse_date(raw["date"]),
         duration_minutes=float(raw.get("duration") or 0.0),
         host_email=raw.get("host_email") or raw.get("organizer_email") or "",

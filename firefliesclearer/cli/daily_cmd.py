@@ -6,9 +6,12 @@ import asyncio
 import re
 import tomllib
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 import typer
+from pydantic import BaseModel
 
 from firefliesclearer.application.daily_cleanup_service import (
     DailyCleanupService,
@@ -16,28 +19,38 @@ from firefliesclearer.application.daily_cleanup_service import (
     DailyReport,
 )
 from firefliesclearer.application.preset_service import PresetNotFoundError, PresetService
-from firefliesclearer.application.scan_service import ScanFilters
+from firefliesclearer.application.scan_service import ScanFilters, ScanService
 from firefliesclearer.application.sync_service import SyncService
 from firefliesclearer.cli import _common
 from firefliesclearer.cli.app import app
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.models import Meeting
 from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.core.rules import Rule
 from firefliesclearer.core.sync_types import SyncMode, SyncTrigger
 from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
-from firefliesclearer.infra.config import ConfigError, user_config_path
+from firefliesclearer.infra.config import (
+    ArchiveConfig,
+    ConfigError,
+    DailyConfig,
+    Preset,
+    ScanFiltersModel,
+    user_config_path,
+)
 from firefliesclearer.infra.log_retention import sweep_old_logs
 from firefliesclearer.infra.logging import setup_logging
 from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
 from firefliesclearer.infra.request_budget import BudgetedRepository
 from firefliesclearer.ports.file_durability import LocalDiskDurability
-from firefliesclearer.web.lockfile import AnotherInstanceRunningError, LockFile
 from firefliesclearer.web.wizard_session import filters_from_dict
+
+_SAMPLE = Meeting("sample", "sample", datetime(2026, 1, 1, tzinfo=UTC), 0.0, "", 0)
 
 
 @app.command()
+@_common.exclusive("daily run")
 def daily(
     apply: bool = typer.Option(
         False, "--apply", help="Sync, archive and delete (default: show the plan from the cache)."
@@ -52,13 +65,9 @@ def daily(
     _common.use_utf8_output()
     config_path = config or user_config_path()
     try:
-        with LockFile(config_path.parent / ".serve.lock").acquire(url="daily run"):
-            asyncio.run(_daily(config_path, apply=apply))
+        asyncio.run(_daily(config_path, apply=apply))
     except ConfigError as exc:
         typer.echo(f"CONFIG: {exc}")
-        raise typer.Exit(code=2) from exc
-    except AnotherInstanceRunningError as exc:
-        typer.echo(f"SKIPPED: {exc}")
         raise typer.Exit(code=2) from exc
 
 
@@ -108,7 +117,9 @@ async def _daily(config_path: Path, *, apply: bool) -> None:
         clock=deps.clock,
         user_email=user_email,
         min_age_days=cfg.daily.min_age_days,
-        cloud_sync_timeout_seconds=cfg.daily.cloud_sync_timeout_minutes * 60,
+        cloud_sync_timeout_seconds=(
+            cfg.daily.cloud_sync_timeout_minutes * 60 if cfg.archive.require_cloud_sync else 0
+        ),
     )
     plan = service.plan(cleanup=cleanup, trash=trash)
     if not apply:
@@ -124,6 +135,7 @@ async def _daily(config_path: Path, *, apply: bool) -> None:
 def _load_filters(
     config_path: Path, cleanup_name: str | None, trash_name: str | None
 ) -> tuple[ScanFilters, ScanFilters | None]:
+    _reject_unknown_keys(config_path, [name for name in (cleanup_name, trash_name) if name])
     presets = PresetService(config_path)
     try:
         cleanup = presets.get(cleanup_name) if cleanup_name else presets.get_default()
@@ -139,9 +151,11 @@ def _load_filters(
         if f.is_empty():
             raise ConfigError("a preset used by the daily run has no active filter")
         try:
-            re.compile(f.title_regex or "")
-        except re.error as exc:
-            raise ConfigError(f"invalid title_regex {f.title_regex!r}: {exc}") from exc
+            # Evaluating every rule once surfaces a bad regex or an impossible age.
+            for rule in cast("list[Rule]", ScanService._build_rules(f)):
+                rule.matches(_SAMPLE, now=_SAMPLE.meeting_date)
+        except (re.error, OverflowError, ValueError) as exc:
+            raise ConfigError(f"a preset used by the daily run is invalid: {exc}") from exc
     if filters[1] is not None and _uses_unreliable_fields(filters[1]):
         raise ConfigError(
             "the trash preset of the daily run may filter only by age and title: "
@@ -149,6 +163,26 @@ def _load_filters(
         )
     assert filters[0] is not None
     return filters[0], filters[1]
+
+
+def _reject_unknown_keys(config_path: Path, preset_names: list[str]) -> None:
+    """A misspelled setting is otherwise ignored, which could widen a deletion."""
+    with open(config_path, "rb") as f:
+        raw = tomllib.load(f)
+    names = {name.lower() for name in preset_names}
+    sections: list[tuple[str, dict[str, Any], type[BaseModel]]] = [
+        ("archive", raw.get("archive", {}), ArchiveConfig),
+        ("daily", raw.get("daily", {}), DailyConfig),
+    ]
+    for preset in raw.get("presets", []):
+        if preset.get("default") or str(preset.get("name", "")).lower() in names:
+            label = f"preset {preset.get('name')!r}"
+            sections.append((label, preset, Preset))
+            sections.append((f"{label} filters", preset.get("filters", {}), ScanFiltersModel))
+    for label, values, model in sections:
+        unknown = sorted(set(values) - set(model.model_fields))
+        if unknown:
+            raise ConfigError(f"unknown setting in {label}: {', '.join(unknown)}")
 
 
 def _uses_unreliable_fields(filters: ScanFilters) -> bool:

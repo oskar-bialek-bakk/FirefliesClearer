@@ -1,4 +1,3 @@
-# firefliesclearer/web/lockfile.py
 """Single-instance enforcement via a platform-appropriate lockfile.
 
 Uses fcntl.flock on POSIX, msvcrt.locking on Windows.

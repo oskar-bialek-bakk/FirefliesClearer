@@ -15,6 +15,7 @@ from firefliesclearer.core.pipeline import PipelineMode
 
 
 @app.command()
+@_common.exclusive("archive", when=lambda o: not o["dry_run"])
 def archive(
     selection: Path = typer.Option(  # noqa: B008
         ..., "--selection", exists=True, help="Path to selection JSON."
