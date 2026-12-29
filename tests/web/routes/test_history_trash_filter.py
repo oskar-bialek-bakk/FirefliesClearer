@@ -226,3 +226,19 @@ def test_history_filter_total_reflects_kind_filtered_count(configured_app) -> No
     assert "1 meeting" in text or " 1 " in text
     # 4 unfiltered total should NOT be displayed.
     assert "4 meeting" not in text
+
+
+def test_history_filter_trash_includes_meetings_deleted_by_the_daily_run(configured_app) -> None:
+    manifest = configured_app.state.deps.manifest
+    m = Meeting("m_daily", "Daily standup", NOW - timedelta(days=40), 15.0, "o@example.com", 4)
+    manifest.upsert_known(m, at=NOW)
+    manifest.transition(
+        "m_daily",
+        to=MeetingState.DELETED,
+        at=NOW,
+        details={"reason": "scheduled_trash_no_archive"},
+    )
+    with TestClient(configured_app) as c:
+        c.get("/?token=T")
+        assert "Daily standup" in c.get("/history?range=all-time&kind=trash").text
+        assert "Daily standup" not in c.get("/history?range=all-time&kind=archived").text

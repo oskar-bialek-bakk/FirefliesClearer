@@ -1,0 +1,177 @@
+"""`firefliesclearer daily` — unattended cleanup for a scheduler."""
+
+from __future__ import annotations
+
+import asyncio
+import tomllib
+from collections.abc import Sequence
+from datetime import timedelta
+from pathlib import Path
+
+import typer
+
+from firefliesclearer.application.daily_cleanup_service import (
+    DailyCleanupService,
+    DailyPlan,
+    DailyReport,
+)
+from firefliesclearer.application.preset_service import PresetNotFoundError, PresetService
+from firefliesclearer.application.scan_service import ScanFilters
+from firefliesclearer.application.sync_service import SyncService
+from firefliesclearer.cli import _common
+from firefliesclearer.cli.app import app
+from firefliesclearer.core.archiver import Archiver
+from firefliesclearer.core.models import Meeting
+from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.core.sync_types import SyncMode, SyncTrigger
+from firefliesclearer.infra.atomic_toml import write_atomic_toml
+from firefliesclearer.infra.config import user_config_path
+from firefliesclearer.infra.log_retention import sweep_old_logs
+from firefliesclearer.infra.logging import setup_logging
+from firefliesclearer.infra.onedrive import OneDriveDurability
+from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
+from firefliesclearer.infra.request_budget import BudgetedRepository
+from firefliesclearer.ports.file_durability import LocalDiskDurability
+from firefliesclearer.web.lockfile import AnotherInstanceRunningError, LockFile
+from firefliesclearer.web.wizard_session import filters_from_dict
+
+
+@app.command()
+def daily(
+    apply: bool = typer.Option(
+        False, "--apply", help="Sync, archive and delete (default: show the plan from the cache)."
+    ),
+    config: Path | None = typer.Option(None, "--config"),  # noqa: B008
+) -> None:
+    """Unattended cleanup driven by the [daily] config section.
+
+    Exit codes: 0 done or stopped by the daily limit, 1 something failed,
+    2 nothing was started (configuration problem or the app is open).
+    """
+    config_path = config or user_config_path()
+    try:
+        with LockFile(config_path.parent / ".serve.lock").acquire(url="daily run"):
+            asyncio.run(_daily(config_path, apply=apply))
+    except AnotherInstanceRunningError as exc:
+        typer.echo(f"SKIPPED: {exc}")
+        raise typer.Exit(code=2) from exc
+
+
+async def _daily(config_path: Path, *, apply: bool) -> None:
+    deps = _common.build_deps(config_override=config_path)
+    cfg = deps.config
+    cleanup, trash = _load_filters(config_path, cfg.daily.cleanup_preset, cfg.daily.trash_preset)
+    budget = BudgetedRepository(deps.client, max_requests=cfg.daily.max_requests)
+    user_email = cfg.fireflies.user_email
+
+    if apply:
+        setup_logging(log_dir=cfg.archive.root_dir / "logs")
+        sweep_old_logs(cfg.archive.root_dir, cfg.run.log_retention_days)
+        if user_email is None:
+            try:
+                user_email = await budget.ping_user()
+            except Exception as exc:
+                typer.echo(f"STOPPED: cannot read the Fireflies account: {exc}")
+                raise typer.Exit(code=0 if budget.rate_limited else 1) from exc
+            _persist_user_email(config_path, user_email)
+        last_full = deps.manifest.get_last_full_sync_run()
+        full_due = last_full is None or (
+            deps.clock.now() - last_full.started_at >= timedelta(days=7)
+        )
+        outcome = await SyncService(repo=budget, manifest=deps.manifest, clock=deps.clock).run(
+            mode=SyncMode.FULL if full_due else SyncMode.INCREMENTAL,
+            trigger=SyncTrigger.SCHEDULED,
+        )
+        if outcome.outcome != "success":
+            typer.echo("STOPPED: could not refresh the meeting list; nothing was deleted.")
+            raise typer.Exit(code=0 if budget.rate_limited else 1)
+        typer.echo(f"Meeting list refreshed: {outcome.meetings_added} new.")
+
+    staging = cfg.archive.root_dir / "staging" if cfg.archive.storage_dir else None
+    service = DailyCleanupService(
+        manifest=deps.manifest,
+        pipeline=Pipeline(
+            repository=budget,
+            manifest=deps.manifest,
+            archiver=Archiver(archive_root=cfg.archive.files_root, staging_root=staging),
+            renderer=ReportlabSummaryRenderer(),
+            clock=deps.clock,
+            user_email=user_email,
+        ),
+        budget=budget,
+        durability=(
+            OneDriveDurability() if cfg.archive.require_cloud_sync else LocalDiskDurability()
+        ),
+        clock=deps.clock,
+        user_email=user_email,
+        min_age_days=cfg.daily.min_age_days,
+        cloud_sync_timeout_seconds=cfg.daily.cloud_sync_timeout_minutes * 60,
+    )
+    plan = service.plan(cleanup=cleanup, trash=trash)
+    if not apply:
+        _print_plan(plan)
+        return
+    report = await service.run(plan)
+    remaining = service.plan(cleanup=cleanup, trash=trash)
+    _print_report(report, plan=remaining, used=budget.used, limit=cfg.daily.max_requests)
+    if report.failures:
+        raise typer.Exit(code=1)
+
+
+def _load_filters(
+    config_path: Path, cleanup_name: str | None, trash_name: str | None
+) -> tuple[ScanFilters, ScanFilters | None]:
+    presets = PresetService(config_path)
+    try:
+        cleanup = presets.get(cleanup_name) if cleanup_name else presets.get_default()
+        trash = presets.get(trash_name) if trash_name else None
+    except PresetNotFoundError as exc:
+        typer.echo(f"CONFIG: {exc}")
+        raise typer.Exit(code=2) from exc
+    if cleanup is None:
+        typer.echo("CONFIG: no default preset; set [daily] cleanup_preset.")
+        raise typer.Exit(code=2)
+    filters = [filters_from_dict(p.filters.model_dump()) if p else None for p in (cleanup, trash)]
+    if any(f is not None and f.is_empty() for f in filters):
+        typer.echo("CONFIG: a preset used by the daily run has no active filter.")
+        raise typer.Exit(code=2)
+    assert filters[0] is not None
+    return filters[0], filters[1]
+
+
+def _persist_user_email(config_path: Path, email: str) -> None:
+    with open(config_path, "rb") as f:
+        payload = tomllib.load(f)
+    fireflies = {**payload.get("fireflies", {}), "user_email": email}
+    write_atomic_toml(config_path, {**payload, "fireflies": fireflies})
+
+
+def _print_group(label: str, meetings: Sequence[Meeting]) -> None:
+    typer.echo(f"{label}: {len(meetings)}")
+    for m in meetings:
+        typer.echo(f"  {m.meeting_date:%Y-%m-%d}  {m.title}")
+
+
+def _print_plan(plan: DailyPlan) -> None:
+    typer.echo("Dry run, based on the local cache. Nothing was sent to Fireflies.")
+    _print_group("Delete (already archived)", plan.to_delete)
+    _print_group("Delete without an archive", plan.trash)
+    _print_group("Archive, then delete", plan.to_archive)
+    _print_group("Needs attention (archiving keeps failing)", plan.given_up)
+    typer.echo(f"Requests needed: {plan.requests_needed}")
+
+
+def _print_report(report: DailyReport, *, plan: DailyPlan, used: int, limit: int) -> None:
+    _print_group("Deleted without an archive", report.trashed)
+    _print_group("Archived", report.archived)
+    _print_group("Deleted after archiving", report.deleted)
+    _print_group("Hosted by someone else, only marked locally", report.non_host)
+    _print_group("Archived, waiting for the OneDrive upload", report.waiting_for_cloud)
+    _print_group("Needs attention (archiving keeps failing)", plan.given_up)
+    typer.echo(f"Failed: {len(report.failures)}")
+    for meeting, reason in report.failures:
+        typer.echo(f"  {meeting.meeting_date:%Y-%m-%d}  {meeting.title}: {reason}")
+    if report.stopped:
+        typer.echo(f"Stopped early: {report.stopped}")
+    left = len(plan.to_delete) + len(plan.trash) + len(plan.to_archive)
+    typer.echo(f"Requests used: {used}/{limit}. Left for the next runs: {left}")

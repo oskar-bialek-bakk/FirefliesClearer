@@ -49,7 +49,10 @@ def build_deps(*, config_override: Path | None = None) -> Deps:
     archive_root = cfg.archive.root_dir
     archive_root.mkdir(parents=True, exist_ok=True)
     manifest = Manifest.open(archive_root / "manifest.db")
-    archiver = Archiver(archive_root=archive_root)
+    archiver = Archiver(
+        archive_root=cfg.archive.files_root,
+        staging_root=archive_root / "staging" if cfg.archive.storage_dir else None,
+    )
     renderer = ReportlabSummaryRenderer()
     client = FirefliesClient(api_key=cfg.fireflies.api_key)
     clock = SystemClock()

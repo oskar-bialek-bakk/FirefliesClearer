@@ -216,4 +216,8 @@ ignore_imports = [
     "firefliesclearer.cli.serve_cmd -> firefliesclearer.web.routes.sync",
     # Transitive path: any_cmd → cli.app → run_cmd → web.wizard_session
     "firefliesclearer.cli.run_cmd -> firefliesclearer.web.wizard_session",
+    # Same Typer-registration leak; both share serve's single-instance lock.
+    "firefliesclearer.cli.daily_cmd -> firefliesclearer.web.lockfile",
+    "firefliesclearer.cli.daily_cmd -> firefliesclearer.web.wizard_session",
+    "firefliesclearer.cli.move_archive_cmd -> firefliesclearer.web.lockfile",
 ]

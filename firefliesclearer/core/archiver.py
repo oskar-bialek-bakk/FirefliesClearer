@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,21 @@ class ArchiveVerificationError(Exception):
     """Raised when a verification target is invalid (e.g., missing dir)."""
 
 
+def archive_problem(archive_dir: Path, expected: Mapping[str, str | None]) -> str | None:
+    """Re-verify an archive on disk; return what is wrong, or None when intact.
+
+    *expected* maps ``audio`` / ``summary`` / ``transcript`` to recorded sha256s.
+    """
+    for name in REQUIRED_FILES:
+        file = archive_dir / name
+        if not file.is_file() or file.stat().st_size == 0:
+            return f"{name} is missing or empty"
+        kind = name.split(".")[0]
+        if kind in expected and sha256_file(file) != expected[kind]:
+            return f"{name} does not match its recorded checksum"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ArchiveResult:
     archive_dir: Path
@@ -36,8 +52,9 @@ class Archiver:
     can patch them per-instance via ``monkeypatch.setattr(archiver, ...)``.
     """
 
-    def __init__(self, *, archive_root: Path) -> None:
+    def __init__(self, *, archive_root: Path, staging_root: Path | None = None) -> None:
         self._root = archive_root
+        self._staging_root = staging_root
 
     def archive(
         self,
@@ -63,9 +80,9 @@ class Archiver:
             raise ArchiveDriftError(f"Canonical dir already exists: {target}")
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f"{meeting.meeting_id}.", dir=target.parent
-        ) as tmpdir:
+        staging = self._staging_root or target.parent
+        staging.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f"{meeting.meeting_id}.", dir=staging) as tmpdir:
             tmp_path = Path(tmpdir)
             self._write_audio(tmp_path, bundle)
             self._write_summary(tmp_path, summary_pdf)

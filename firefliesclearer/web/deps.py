@@ -108,7 +108,10 @@ async def get_deps(request: Request) -> SimpleNamespace:
     manifest = Manifest.open(archive_root / "manifest.db")
     client = repo_factory(config.fireflies.api_key)
     clock = SystemClock()
-    archiver = Archiver(archive_root=archive_root)
+    archiver = Archiver(
+        archive_root=config.archive.files_root,
+        staging_root=archive_root / "staging" if config.archive.storage_dir else None,
+    )
     renderer = ReportlabSummaryRenderer()
     # user_email lazy-resolve: existing configs (pre-Phase-6) don't have
     # ``[fireflies] user_email`` set; rather than force the user to re-run

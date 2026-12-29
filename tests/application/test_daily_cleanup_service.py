@@ -1,0 +1,258 @@
+"""Tests for DailyCleanupService."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from firefliesclearer.application.daily_cleanup_service import (
+    MAX_ARCHIVE_ATTEMPTS,
+    DailyCleanupService,
+    DailyReport,
+)
+from firefliesclearer.application.scan_service import ScanFilters
+from firefliesclearer.core.archiver import Archiver
+from firefliesclearer.core.manifest import Manifest
+from firefliesclearer.core.models import Meeting, MeetingState
+from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.infra.request_budget import BudgetedRepository
+from tests.fakes.fake_fireflies_client import FakeFirefliesClient
+from tests.fakes.fake_renderer import FakeSummaryRenderer
+from tests.fakes.frozen_clock import FrozenClock
+
+NOW = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
+CLEANUP = ScanFilters(older_than_days=30)
+TRASH = ScanFilters(older_than_days=30, title_contains=("daily",))
+
+
+def _meeting(mid: str, days: float, *, title: str = "Workshop", host: str = "me@x.com") -> Meeting:
+    return Meeting(
+        meeting_id=mid,
+        title=title,
+        meeting_date=NOW - timedelta(days=days),
+        duration_minutes=10.0,
+        host_email=host,
+        participant_count=2,
+    )
+
+
+class Durability:
+    """Reports files as uploaded after *polls_needed* sleeps."""
+
+    def __init__(self, polls_needed: int = 0) -> None:
+        self.polls_needed = polls_needed
+        self.polls = 0
+
+    def is_durable(self, path: Path) -> bool:
+        return path.exists() and self.polls >= self.polls_needed
+
+    async def sleep(self, _: float) -> None:
+        self.polls += 1
+
+
+class Env:
+    def __init__(
+        self,
+        tmp_path: Path,
+        meetings: list[Meeting],
+        *,
+        max_requests: int = 45,
+        quota: int = 1000,
+        durability: Durability | None = None,
+        min_age_days: int = 21,
+    ) -> None:
+        self.manifest = Manifest.open(tmp_path / "manifest.db")
+        self.client = FakeFirefliesClient(meetings, quota=quota)
+        self.budget = BudgetedRepository(self.client, max_requests=max_requests)  # type: ignore[arg-type]
+        self.durability = durability or Durability()
+        clock = FrozenClock(NOW)
+        for m in meetings:
+            self.manifest.upsert_known(m, at=NOW)
+        self.pipeline = Pipeline(
+            repository=self.budget,
+            manifest=self.manifest,
+            archiver=Archiver(archive_root=tmp_path / "files", staging_root=tmp_path / "staging"),
+            renderer=FakeSummaryRenderer(),
+            clock=clock,
+            user_email="me@x.com",
+        )
+        self.service = DailyCleanupService(
+            manifest=self.manifest,
+            pipeline=self.pipeline,
+            budget=self.budget,
+            durability=self.durability,
+            clock=clock,
+            user_email="Me@X.com",
+            min_age_days=min_age_days,
+            cloud_sync_timeout_seconds=30,
+            sleep=self.durability.sleep,
+        )
+
+    async def run(
+        self, cleanup: ScanFilters = CLEANUP, trash: ScanFilters | None = TRASH
+    ) -> DailyReport:
+        return await self.service.run(self.service.plan(cleanup=cleanup, trash=trash))
+
+    def state(self, mid: str) -> MeetingState:
+        record = self.manifest.get(mid)
+        assert record is not None
+        return record.state
+
+
+async def test_trash_is_deleted_without_archive_and_the_rest_after_archiving(tmp_path):
+    env = Env(tmp_path, [_meeting("d", 40, title="Daily Team"), _meeting("w", 50)])
+    report = await env.run()
+    assert env.client.deleted == ["d", "w"]
+    assert env.client.fetched == ["w"]
+    assert env.manifest.state_log("d")[-1].details == {"reason": "scheduled_trash_no_archive"}
+    record = env.manifest.get("w")
+    assert record is not None and (Path(record.archive_path or "") / "audio.mp3").exists()
+    assert [m.meeting_id for m in report.deleted] == ["w"]
+    assert report.failures == [] and report.stopped is None
+
+
+async def test_last_three_weeks_survive_even_a_preset_without_age(tmp_path):
+    env = Env(
+        tmp_path,
+        [_meeting("new", 20.9, title="daily"), _meeting("old", 21.1, title="daily")],
+        min_age_days=1,
+    )
+    await env.run(
+        ScanFilters(title_contains=("daily",)),
+        ScanFilters(title_contains=("daily",)),
+    )
+    assert env.client.deleted == ["old"]
+    assert env.state("new") is MeetingState.KNOWN
+
+
+async def test_meetings_between_floor_and_preset_age_are_kept(tmp_path):
+    env = Env(tmp_path, [_meeting("a", 29), _meeting("b", 29, title="daily")])
+    await env.run()
+    assert env.client.requests == 0
+
+
+async def test_archived_leftover_younger_than_the_preset_age_is_kept(tmp_path):
+    env = Env(tmp_path, [_meeting("a", 10)])
+    await env.pipeline.archive_one(_meeting("a", 10))
+    await env.run()
+    assert env.client.deleted == []
+
+
+async def test_budget_is_never_exceeded_and_next_run_continues(tmp_path):
+    meetings = [_meeting(f"d{i}", 60 - i, title="daily") for i in range(3)]
+    meetings += [_meeting(f"w{i}", 60 - i) for i in range(3)]
+    env = Env(tmp_path, meetings, max_requests=6)
+    report = await env.run()
+    # 3 trash + 1 archived and deleted; one request left is too few for another.
+    assert env.client.deleted == ["d0", "d1", "d2", "w0"]
+    assert env.budget.used == 5
+    assert report.stopped is not None
+    env.budget.used = 0
+    await env.run()
+    assert env.client.deleted[-2:] == ["w1", "w2"]
+
+
+async def test_rate_limit_stops_the_run_without_reporting_failures(tmp_path):
+    env = Env(tmp_path, [_meeting(f"d{i}", 60 - i, title="daily") for i in range(4)], quota=2)
+    report = await env.run()
+    assert env.client.deleted == ["d0", "d1"]
+    assert report.failures == []
+    assert report.stopped == "Fireflies daily limit reached"
+    assert env.state("d2") is MeetingState.KNOWN
+
+
+async def test_rate_limit_during_delete_of_archived_is_retried_next_run(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], quota=1)
+    report = await env.run()
+    assert env.state("w") is MeetingState.DELETED_FAILED
+    assert report.stopped is not None
+    env.client.quota = 100
+    env.budget.rate_limited = False
+    await env.run()
+    assert env.client.deleted == ["w"] and env.client.fetched == ["w"]
+
+
+async def test_waits_for_upload_before_deleting(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], durability=Durability(polls_needed=2))
+    await env.run()
+    assert env.durability.polls == 2
+    assert env.client.deleted == ["w"]
+
+
+async def test_not_uploaded_archive_is_not_deleted(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], durability=Durability(polls_needed=999))
+    report = await env.run()
+    assert env.client.deleted == []
+    assert [m.meeting_id for m in report.waiting_for_cloud] == ["w"]
+    assert env.state("w") is MeetingState.ARCHIVED
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "empty"])
+async def test_damaged_archive_blocks_deletion(tmp_path, damage):
+    env = Env(tmp_path, [_meeting("w", 40)])
+    await env.pipeline.archive_one(_meeting("w", 40))
+    record = env.manifest.get("w")
+    assert record is not None
+    audio = Path(record.archive_path or "") / "audio.mp3"
+    if damage == "missing":
+        audio.unlink()
+    else:
+        audio.write_bytes(b"" if damage == "empty" else b"other")
+    report = await env.run()
+    assert env.client.deleted == []
+    assert "archive check" in report.failures[0][1]
+
+
+async def test_non_host_trash_is_only_marked_locally(tmp_path):
+    env = Env(tmp_path, [_meeting("d", 40, title="daily", host="other@x.com")])
+    report = await env.run()
+    assert env.client.requests == 0
+    assert env.state("d") is MeetingState.DELETED
+    assert len(report.non_host) == 1
+
+
+async def test_non_host_meeting_is_archived_with_one_request(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40, host="other@x.com")], max_requests=1)
+    report = await env.run()
+    assert env.client.fetched == ["w"] and env.client.deleted == []
+    assert len(report.archived) == len(report.non_host) == 1
+
+
+async def test_failing_rows_go_last_and_do_not_block_healthy_ones(tmp_path):
+    meetings = [_meeting(f"bad{i}", 90 - i, title="daily") for i in range(3)]
+    meetings.append(_meeting("good", 40, title="daily"))
+    env = Env(tmp_path, meetings)
+    env.client.broken = {"bad0", "bad1", "bad2"}
+    first = await env.run()
+    assert first.stopped == "3 failures in a row"
+    assert env.client.deleted == []
+    await env.run()
+    assert env.client.deleted == ["good"]
+
+
+async def test_gives_up_on_a_meeting_that_never_archives(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)])
+    env.client.broken = {"w"}
+    for _ in range(MAX_ARCHIVE_ATTEMPTS):
+        report = await env.run()
+        assert len(report.failures) == 1
+    plan = env.service.plan(cleanup=CLEANUP, trash=TRASH)
+    assert plan.to_archive == ()
+    assert [m.meeting_id for m in plan.given_up] == ["w"]
+
+
+async def test_without_trash_preset_everything_is_archived(tmp_path):
+    env = Env(tmp_path, [_meeting("d", 40, title="daily")])
+    await env.run(trash=None)
+    assert env.client.fetched == ["d"] and env.client.deleted == ["d"]
+
+
+def test_plan_counts_requests_and_rejects_empty_filters(tmp_path):
+    env = Env(tmp_path, [_meeting("d", 40, title="daily"), _meeting("w", 40)])
+    assert env.service.plan(cleanup=CLEANUP, trash=TRASH).requests_needed == 3
+    with pytest.raises(ValueError):
+        env.service.plan(cleanup=ScanFilters(), trash=None)
+    with pytest.raises(ValueError):
+        env.service.plan(cleanup=CLEANUP, trash=ScanFilters())

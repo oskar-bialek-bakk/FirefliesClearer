@@ -46,6 +46,13 @@ Layered, ports-and-adapters style:
 
 Cleanup wizard reads come from a local SQLite mirror (`manifest.db`), not the live Fireflies API. `ScanService` always wires through `ManifestBackedRepository(manifest)`; mutations (`fetch_artifacts`, `delete_meeting`) still go to `FirefliesClient`. A background `SyncScheduler` runs incremental sync every 6 h and a weekly full reconciliation at 03:00 local; `[sync] enabled = false` only disables the scheduler — the read path is unconditional. The flip happened in the local-cache phases 1-6 (specs in `docs/superpowers/specs/2026-05-02-local-cache-design.md`).
 
+## Unattended run and OneDrive storage
+
+- `firefliesclearer daily` (dry run by default, `--apply` to act) is started by a scheduled Claude task. It holds the same `.serve.lock` as `serve`, so it skips the day when the web app is open.
+- Every request goes through `infra/request_budget.py:BudgetedRepository` (`[daily] max_requests`, default 45 of the 50 allowed per day). `Pipeline` swallows `RateLimitedError`, so check `budget.rate_limited`, not exceptions.
+- `[archive] storage_dir` holds the meeting files, `root_dir` keeps `manifest.db`, logs and staging. Never put `manifest.db` in a OneDrive folder.
+- With `[archive] require_cloud_sync = true`, the daily run and `move-archive --delete-source` delete only after OneDrive reports each file as uploaded (`infra/onedrive.py`).
+
 ## Boundaries
 
 - `web/` and `cli/` may import from `application/` and `core/`. They MUST NOT import from each other.
@@ -84,7 +91,7 @@ These boundaries are enforced by an `import-linter` contract in CI (Phase 9.8).
 
 ## Safety invariants (non-negotiable)
 
-1. Never delete a Fireflies meeting via the API/agent path unless its archive is verified on disk (file existence + non-zero + checksum recorded). This applies to `Pipeline.run`, the API-purge trickle scheduler, and any agent-initiated mutation. **Exception:** the user-initiated trash flow (cleanup wizard Step 3a typed-count gate) is an explicit override — the user is taking responsibility for skipping the backup; non-host trash rows still auto-mark with reason `non_host_no_api_delete` because no API call is possible.
+1. Never delete a Fireflies meeting via the API/agent path unless its archive is verified on disk (file existence + non-zero + checksum recorded). This applies to `Pipeline.run`, the API-purge trickle scheduler, and any agent-initiated mutation. **Exception:** the user-initiated trash flow (cleanup wizard Step 3a typed-count gate) is an explicit override — the user is taking responsibility for skipping the backup; non-host trash rows still auto-mark with reason `non_host_no_api_delete` because no API call is possible. **Second exception (user decision 2026-12-29):** `firefliesclearer daily --apply` deletes meetings matching `[daily] trash_preset` through the API without an archive (reason `scheduled_trash_no_archive`). It never touches meetings younger than 21 days: the floor is `MIN_AGE_FLOOR_DAYS` in `application/daily_cleanup_service.py` and config cannot lower it.
 2. Per-meeting transactional: one failure never aborts the run, only that meeting.
 3. API key is redacted in all logs.
 4. `run` defaults to dry-run; `--apply` required for mutations.
