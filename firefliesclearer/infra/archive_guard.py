@@ -41,5 +41,6 @@ class ArchiveGuard:
 
     def __call__(self, record: MeetingRecord) -> str | None:
         if not self.is_uploaded(record):
-            return self.damage(record) or "the archive is not uploaded to OneDrive yet"
+            # Checked first: hashing every waiting archive would be slow.
+            return "the archive is missing or not uploaded to OneDrive yet"
         return self.damage(record)

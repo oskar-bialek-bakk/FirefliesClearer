@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -340,3 +341,29 @@ async def test_meeting_without_a_known_title_is_never_trash(tmp_path):
     by_age = ScanFilters(older_than_days=30)
     await env.run(by_age, by_age)
     assert env.client.fetched == ["u"]
+
+
+def test_age_floor_uses_the_real_time_of_dates_with_an_offset(tmp_path):
+    zone = timezone(timedelta(hours=-5))
+    young = replace(
+        _meeting("y", 0, title="daily"),
+        meeting_date=(NOW - timedelta(days=20, hours=22)).astimezone(zone),
+    )
+    old = replace(
+        _meeting("o", 0, title="daily"),
+        meeting_date=(NOW - timedelta(days=21, hours=1)).astimezone(timezone(timedelta(hours=9))),
+    )
+    env = Env(tmp_path, [young, old])
+    by_title = ScanFilters(title_contains=("daily",))
+    plan = env.service.plan(cleanup=by_title, trash=by_title)
+    assert [m.meeting_id for m in plan.trash] == ["o"]
+
+
+def test_guard_does_not_read_files_that_are_not_uploaded(tmp_path, monkeypatch):
+    env = Env(tmp_path, [], durability=Durability(polls_needed=1))
+    env.manifest.upsert_known(_meeting("w", 40), at=NOW)
+    record = env.manifest.get("w")
+    assert record is not None
+    monkeypatch.setattr(archive_guard, "archive_problem", lambda *_: pytest.fail("hashed"))
+    guard = ArchiveGuard(env.durability)
+    assert "not uploaded" in (guard(replace(record, archive_path=str(tmp_path))) or "")

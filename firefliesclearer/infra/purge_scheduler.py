@@ -148,6 +148,7 @@ async def run_one_trickle(
     for rec in candidates:
         if attempted >= limit:
             break
+        await asyncio.sleep(0)  # keep the web UI responsive between archives
         attempted += 1
         meeting = _record_to_meeting(rec)
         try:

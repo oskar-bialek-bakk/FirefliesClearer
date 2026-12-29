@@ -110,10 +110,14 @@ class DailyCleanupService:
         trashed: list[Meeting] = []
         to_archive: list[Meeting] = []
         given_up: list[Meeting] = []
-        candidates = self._manifest.list_known(
-            older_than=now - self._min_age, include_archived=True
-        )
-        rows = [(m, self._manifest.get(m.meeting_id)) for m in candidates]
+        candidates = self._manifest.list_known(include_archived=True)
+        # Compared as datetimes: the manifest compares ISO text, which is wrong
+        # for dates with different UTC offsets.
+        rows = [
+            (m, self._manifest.get(m.meeting_id))
+            for m in candidates
+            if m.meeting_date < now - self._min_age
+        ]
         live = [(m, r) for m, r in rows if r is not None and r.state is not MeetingState.DELETED]
         # Rows that failed before go last, so they cannot block the healthy ones.
         for meeting, record in sorted(
