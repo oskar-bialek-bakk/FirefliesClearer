@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from firefliesclearer.infra.fireflies_client import FirefliesClient
+from firefliesclearer.infra.fireflies_client import FirefliesClient, TransientServerError
 from firefliesclearer.infra.request_budget import BudgetedRepository, BudgetExhaustedError
 
 URL = "https://api.fireflies.ai/graphql"
@@ -39,3 +39,12 @@ async def test_auto_paginating_list_is_rejected():
     with pytest.raises(NotImplementedError):
         async for _ in _repo(1).list_meetings(None):  # type: ignore[arg-type]
             pass
+
+
+@respx.mock
+async def test_partial_meeting_is_a_failed_fetch():
+    error = {"path": ["transcript", "summary"], "code": "request_timeout"}
+    body = {"data": {"transcript": {"id": "m", "summary": None}}, "errors": [error]}
+    respx.post(URL).mock(return_value=httpx.Response(200, json=body))
+    with pytest.raises(TransientServerError, match="summary"):
+        await _repo(5).fetch_artifacts("m")

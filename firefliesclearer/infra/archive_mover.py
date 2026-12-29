@@ -83,7 +83,7 @@ def move_archive(
 
     waited = 0.0
     for source, target in verified:
-        copies = [target / name for name in REQUIRED_FILES]
+        copies = [target / name for name in (*REQUIRED_FILES, *(p.name for p in source.iterdir()))]
         while waited < upload_timeout_seconds and not all(map(durability.is_durable, copies)):
             sleep(_POLL_SECONDS)
             waited += _POLL_SECONDS

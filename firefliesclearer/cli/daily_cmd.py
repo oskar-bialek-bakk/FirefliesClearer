@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,7 +26,7 @@ from firefliesclearer.core.pipeline import Pipeline
 from firefliesclearer.core.sync_types import SyncMode, SyncTrigger
 from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
-from firefliesclearer.infra.config import user_config_path
+from firefliesclearer.infra.config import ConfigError, user_config_path
 from firefliesclearer.infra.log_retention import sweep_old_logs
 from firefliesclearer.infra.logging import setup_logging
 from firefliesclearer.infra.onedrive import OneDriveDurability
@@ -53,6 +54,9 @@ def daily(
     try:
         with LockFile(config_path.parent / ".serve.lock").acquire(url="daily run"):
             asyncio.run(_daily(config_path, apply=apply))
+    except ConfigError as exc:
+        typer.echo(f"CONFIG: {exc}")
+        raise typer.Exit(code=2) from exc
     except AnotherInstanceRunningError as exc:
         typer.echo(f"SKIPPED: {exc}")
         raise typer.Exit(code=2) from exc
@@ -125,17 +129,40 @@ def _load_filters(
         cleanup = presets.get(cleanup_name) if cleanup_name else presets.get_default()
         trash = presets.get(trash_name) if trash_name else None
     except PresetNotFoundError as exc:
-        typer.echo(f"CONFIG: {exc}")
-        raise typer.Exit(code=2) from exc
+        raise ConfigError(str(exc)) from exc
     if cleanup is None:
-        typer.echo("CONFIG: no default preset; set [daily] cleanup_preset.")
-        raise typer.Exit(code=2)
+        raise ConfigError("no default preset; set [daily] cleanup_preset")
     filters = [filters_from_dict(p.filters.model_dump()) if p else None for p in (cleanup, trash)]
-    if any(f is not None and f.is_empty() for f in filters):
-        typer.echo("CONFIG: a preset used by the daily run has no active filter.")
-        raise typer.Exit(code=2)
+    for f in filters:
+        if f is None:
+            continue
+        if f.is_empty():
+            raise ConfigError("a preset used by the daily run has no active filter")
+        try:
+            re.compile(f.title_regex or "")
+        except re.error as exc:
+            raise ConfigError(f"invalid title_regex {f.title_regex!r}: {exc}") from exc
+    if filters[1] is not None and _uses_unreliable_fields(filters[1]):
+        raise ConfigError(
+            "the trash preset of the daily run may filter only by age and title: "
+            "Fireflies sometimes reports other fields as empty"
+        )
     assert filters[0] is not None
     return filters[0], filters[1]
+
+
+def _uses_unreliable_fields(filters: ScanFilters) -> bool:
+    """True for anything beyond age and title.
+
+    The client turns fields that timed out into 0 / False / "", so a meeting
+    could look short or untranscribed and be deleted without an archive.
+    """
+    by_age_and_title = ScanFilters(
+        older_than_days=filters.older_than_days,
+        title_contains=filters.title_contains,
+        title_regex=filters.title_regex,
+    )
+    return filters != by_age_and_title
 
 
 def _persist_user_email(config_path: Path, email: str) -> None:

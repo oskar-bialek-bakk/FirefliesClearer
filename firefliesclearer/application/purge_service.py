@@ -82,7 +82,7 @@ class PurgeService:
             try:
                 state = await self._pipeline.purge_one(meeting)
                 error: str | None = None
-                if state is MeetingState.DELETED_FAILED:
+                if state in (MeetingState.DELETED_FAILED, MeetingState.ARCHIVED):
                     rec = self._manifest.get(meeting.meeting_id)
                     error = rec.last_error if rec else None
                 yield PurgeOutcome(

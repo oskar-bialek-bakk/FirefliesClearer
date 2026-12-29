@@ -138,7 +138,7 @@ class DailyCleanupService:
             trash=tuple(trashed),
             to_archive=tuple(to_archive),
             given_up=tuple(given_up),
-            requests_needed=len(to_delete)
+            requests_needed=sum(not self._is_non_host(m) for m in to_delete)
             + sum(not self._is_non_host(m) for m in trashed)
             + sum(self._archive_cost(m) for m in to_archive),
         )
@@ -148,6 +148,9 @@ class DailyCleanupService:
         await self._delete_archived(plan.to_delete, report)
         self._consecutive_failures = 0
         for meeting in plan.trash:
+            if self._is_non_host(meeting):
+                self._mark_non_host(meeting, report)
+                continue
             if self._must_stop(report):
                 break
             await self._trash(meeting, report)
@@ -155,10 +158,6 @@ class DailyCleanupService:
         return report
 
     async def _trash(self, meeting: Meeting, report: DailyReport) -> None:
-        if self._is_non_host(meeting):
-            self._mark_deleted(meeting, "non_host_no_api_delete")
-            report.non_host.append(meeting)
-            return
         try:
             await self._budget.delete_meeting(meeting.meeting_id)
         except Exception as e:
@@ -204,8 +203,11 @@ class DailyCleanupService:
         self._consecutive_failures = 0
         waited = 0.0
         for meeting in meetings:
+            if self._is_non_host(meeting):
+                self._mark_non_host(meeting, report)
+                continue
             if self._must_stop(report):
-                return
+                break
             record = self._manifest.get(meeting.meeting_id)
             if record is None:
                 continue
@@ -258,6 +260,11 @@ class DailyCleanupService:
 
     def _archive_cost(self, meeting: Meeting) -> int:
         return 1 if self._is_non_host(meeting) else 2
+
+    def _mark_non_host(self, meeting: Meeting, report: DailyReport) -> None:
+        """Fireflies lets only the host delete, so no request is spent."""
+        self._mark_deleted(meeting, "non_host_no_api_delete")
+        report.non_host.append(meeting)
 
     def _mark_deleted(self, meeting: Meeting, reason: str) -> None:
         self._manifest.transition(

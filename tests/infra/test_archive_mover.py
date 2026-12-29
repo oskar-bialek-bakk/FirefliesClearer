@@ -173,3 +173,10 @@ def test_copy_changed_in_the_cloud_blocks_removal(tmp_path):
 
     report = env.move(durability=ChangesCopy())
     assert env.folders[0].exists() and len(report.failures) == 1
+
+
+def test_extra_file_not_uploaded_keeps_the_source(tmp_path):
+    env = Env(tmp_path)
+    (env.folders[0] / "notes.txt").write_text("mine")
+    report = env.move(durability=Uploaded(missing="notes.txt"))
+    assert (env.folders[0] / "notes.txt").exists() and len(report.not_uploaded) == 1

@@ -95,7 +95,7 @@ require_cloud_sync = true                                            # delete on
 
 [daily]
 cleanup_preset = "Auto cleanup"   # omit to use the default preset
-trash_preset = "Daily trash"      # omit to archive everything
+trash_preset = "Daily trash"      # omit to archive everything; may filter only by age and title
 max_requests = 45
 min_age_days = 21                 # cannot be lower than 21
 cloud_sync_timeout_minutes = 20

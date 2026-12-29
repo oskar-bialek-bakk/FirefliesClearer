@@ -378,6 +378,13 @@ class FirefliesClient:
                 if data.get("data") is not None and _errors_are_tolerable_field_failures(
                     data["errors"]
                 ):
+                    if op == "fetch_artifacts":
+                        # An archive missing its summary or audio must never
+                        # count as a backup, so a partial answer is a failure.
+                        raise TransientServerError(
+                            "Fireflies returned an incomplete meeting (fields: "
+                            f"{sorted(_tolerable_error_field_names(data['errors']))})."
+                        )
                     logger.warning(
                         "fireflies_request op=%s tolerated=%d field-level errors (fields=%s)",
                         op,

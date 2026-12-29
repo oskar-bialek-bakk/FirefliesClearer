@@ -12,6 +12,7 @@ from firefliesclearer.application.daily_cleanup_service import (
     DailyCleanupService,
     DailyReport,
 )
+from firefliesclearer.application.purge_service import PurgeService
 from firefliesclearer.application.scan_service import ScanFilters
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
@@ -313,3 +314,22 @@ async def test_pipeline_guard_refuses_without_calling_the_api(tmp_path):
     assert env.client.deleted == []
     env.durability.polls = 1
     assert await env.pipeline.purge_one(_meeting("w", 40)) is MeetingState.DELETED
+
+
+async def test_archived_leftover_of_another_host_costs_no_request(tmp_path):
+    meeting = _meeting("w", 40, host="other@x.com")
+    env = Env(tmp_path, [meeting], max_requests=1)
+    env.pipeline._user_email_lc = None
+    assert await env.pipeline.archive_one(meeting) is MeetingState.ARCHIVED
+    report = await env.run()
+    assert env.budget.used == 1 and env.client.deleted == []
+    assert env.state("w") is MeetingState.DELETED and len(report.non_host) == 1
+
+
+async def test_guard_refusal_reaches_the_purge_outcome(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], durability=Durability(polls_needed=1))
+    await env.pipeline.archive_one(_meeting("w", 40))
+    env.pipeline._delete_guard = ArchiveGuard(env.durability)
+    service = PurgeService(pipeline=env.pipeline, manifest=env.manifest)
+    outcomes = [o async for o in service.purge_meetings([_meeting("w", 40)])]
+    assert "not uploaded" in (outcomes[0].error or "")

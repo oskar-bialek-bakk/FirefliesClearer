@@ -208,6 +208,7 @@ class Pipeline:
             return
         refusal = self._delete_guard(rec) if self._delete_guard else None
         if refusal is not None:
+            self._manifest.set_last_error(meeting.meeting_id, f"not deleted: {refusal}")
             report.failed += 1
             report.failures.append((meeting.meeting_id, f"not deleted: {refusal}"))
             return

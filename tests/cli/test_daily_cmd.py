@@ -138,6 +138,10 @@ def test_failure_gives_exit_code_1(client, config):
         ('trash_preset = "Daily trash"', 'trash_preset = "Nope"'),
         ("default = true", "default = false"),
         ("older_than_days = 30", "no_transcript = false"),
+        ("[daily]", "[daily]\nmin_age_days = 20"),
+        ("older_than_days = 30", 'title_regex = "("'),
+        ("older_than_days = 30", "older_than_days = 30\nno_transcript = true"),
+        ("older_than_days = 30", "older_than_days = 30\nduration_below_minutes = 5"),
     ],
 )
 def test_broken_configuration_stops_before_any_request(client, config, old, new):
