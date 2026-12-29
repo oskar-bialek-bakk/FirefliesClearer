@@ -228,14 +228,16 @@ class DailyCleanupService:
             ):
                 await self._sleep(_POLL_SECONDS)
                 waited += _POLL_SECONDS
-            if problem is None and self._archive_check.is_uploaded(record):
+            uploaded = problem is None and self._archive_check.is_uploaded(record)
+            if uploaded:
                 await self._budget.wait_for_delete_slot()
-            # Checked again after the waits, right before the deletion.
-            problem = problem or self._archive_check.damage(record)
+                # Checked again after the waits, right before the deletion.
+                problem = self._archive_check.damage(record)
+                uploaded = self._archive_check.is_uploaded(record)
             if problem is not None:
                 report.failures.append((meeting, f"archive check: {problem}"))
                 continue
-            if not self._archive_check.is_uploaded(record):
+            if not uploaded:
                 report.waiting_for_cloud.append(meeting)
                 continue
             state = await self._pipeline.purge_one(meeting)

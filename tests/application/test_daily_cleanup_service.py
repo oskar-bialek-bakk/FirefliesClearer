@@ -378,3 +378,20 @@ async def test_archive_is_checked_after_waiting_for_a_delete_slot(tmp_path):
     env.budget.wait_for_delete_slot = damaging_wait  # type: ignore[method-assign]
     report = await env.run()
     assert env.client.deleted == [] and "checksum" in report.failures[0][1]
+
+
+async def test_upload_finishing_late_never_skips_the_delete_slot(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)])
+    slots: list[str] = []
+
+    async def slot() -> None:
+        slots.append("slot")
+
+    env.budget.wait_for_delete_slot = slot  # type: ignore[method-assign]
+    env.service._sync_timeout = 0
+    answers = iter([False, False])
+    guard = ArchiveGuard(env.durability)
+    guard.is_uploaded = lambda record: next(answers, True)  # type: ignore[method-assign]
+    env.service._archive_check = guard
+    await env.run()
+    assert len(slots) == len(env.client.deleted)
