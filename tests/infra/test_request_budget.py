@@ -48,3 +48,23 @@ async def test_partial_meeting_is_a_failed_fetch():
     respx.post(URL).mock(return_value=httpx.Response(200, json=body))
     with pytest.raises(TransientServerError, match="summary"):
         await _repo(5).fetch_artifacts("m")
+
+
+@respx.mock
+async def test_deletes_stay_below_ten_per_minute():
+    respx.post(URL).mock(return_value=OK)
+    now = 0.0
+    sent: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    client = FirefliesClient(api_key="x")
+    repo = BudgetedRepository(client, max_requests=45, sleep=sleep, monotonic=lambda: now)
+    for _ in range(30):
+        await repo.delete_meeting("m")
+        sent.append(now)
+        now += 0.3
+    assert all(sum(start <= t < start + 60 for t in sent) <= 9 for start in sent)
+    assert now < 240
