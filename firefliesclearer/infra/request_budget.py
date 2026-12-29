@@ -16,9 +16,9 @@ from firefliesclearer.ports.meeting_repository import MeetingFilter
 
 logger = logging.getLogger(__name__)
 
-# Fireflies accepts 10 deletions per minute on every plan. Staying one below,
-# with a second to spare, also covers a retry inside the client.
-_DELETES_PER_WINDOW = 9
+# Fireflies accepts 10 deletions per minute on every plan. One deletion can take
+# up to four HTTP attempts, so a new one starts only after at most six recent.
+_DELETES_PER_WINDOW = 7
 _DELETE_WINDOW_SECONDS = 61.0
 
 
@@ -45,7 +45,8 @@ class BudgetedRepository:
     ) -> None:
         self._sleep = sleep
         self._monotonic = monotonic
-        self._recent_deletes: deque[float] = deque(maxlen=_DELETES_PER_WINDOW)
+        self._delete_attempts: deque[float] = deque(maxlen=_DELETES_PER_WINDOW)
+        self._deleting = False
         self._client = client
         client.on_request = self._spend
         self._max = max_requests
@@ -77,12 +78,23 @@ class BudgetedRepository:
         return await self._call(self._client.fetch_artifacts(meeting_id))
 
     async def delete_meeting(self, meeting_id: str) -> None:
-        if len(self._recent_deletes) == _DELETES_PER_WINDOW:
-            wait = self._recent_deletes[0] + _DELETE_WINDOW_SECONDS - self._monotonic()
-            if wait > 0:
-                await self._sleep(wait)
-        self._recent_deletes.append(self._monotonic())
-        await self._call(self._client.delete_meeting(meeting_id))
+        self._deleting = True
+        try:
+            await self._call(self._client.delete_meeting(meeting_id))
+        finally:
+            self._deleting = False
+
+    async def wait_for_delete_slot(self) -> None:
+        """Sleep until one more deletion fits in the per-minute limit.
+
+        Separate from ``delete_meeting`` so that callers can check the archive
+        after the wait, right before deleting.
+        """
+        if len(self._delete_attempts) < _DELETES_PER_WINDOW:
+            return
+        wait = self._delete_attempts[0] + _DELETE_WINDOW_SECONDS - self._monotonic()
+        if wait > 0:
+            await self._sleep(wait)
 
     async def ping_user(self) -> str:
         return await self._call(self._client.ping_user())
@@ -99,3 +111,5 @@ class BudgetedRepository:
         if self.remaining <= 0:
             raise BudgetExhaustedError("request budget for this run is used up")
         self.used += 1
+        if self._deleting:
+            self._delete_attempts.append(self._monotonic())

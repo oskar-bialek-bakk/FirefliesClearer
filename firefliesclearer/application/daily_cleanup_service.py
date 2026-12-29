@@ -41,6 +41,8 @@ class RequestBudget(Protocol):
 
     async def delete_meeting(self, meeting_id: str) -> None: ...
 
+    async def wait_for_delete_slot(self) -> None: ...
+
 
 class ArchiveCheck(Protocol):
     def is_uploaded(self, record: MeetingRecord) -> bool: ...
@@ -164,6 +166,7 @@ class DailyCleanupService:
         return report
 
     async def _trash(self, meeting: Meeting, report: DailyReport) -> None:
+        await self._budget.wait_for_delete_slot()
         try:
             await self._budget.delete_meeting(meeting.meeting_id)
         except Exception as e:
@@ -225,7 +228,9 @@ class DailyCleanupService:
             ):
                 await self._sleep(_POLL_SECONDS)
                 waited += _POLL_SECONDS
-            # Checked again after the wait, right before the deletion.
+            if problem is None and self._archive_check.is_uploaded(record):
+                await self._budget.wait_for_delete_slot()
+            # Checked again after the waits, right before the deletion.
             problem = problem or self._archive_check.damage(record)
             if problem is not None:
                 report.failures.append((meeting, f"archive check: {problem}"))
