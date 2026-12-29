@@ -193,3 +193,13 @@ def test_unreadable_copy_does_not_stop_the_rest(tmp_path):
 
     report = env.move(durability=Locked())
     assert (report.removed, len(report.failures)) == (1, 1) and env.folders[0].exists()
+
+
+def test_link_to_the_source_is_not_a_copy(tmp_path):
+    env = Env(tmp_path)
+    target = env.copy_of(env.folders[0])
+    target.mkdir(parents=True)
+    for file in env.folders[0].iterdir():
+        (target / file.name).hardlink_to(file)
+    report = env.move()
+    assert env.folders[0].exists() and len(report.failures) == 1

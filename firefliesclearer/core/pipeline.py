@@ -13,6 +13,8 @@ from firefliesclearer.ports.clock import Clock
 from firefliesclearer.ports.meeting_repository import MeetingRepository
 from firefliesclearer.ports.summary_renderer import SummaryRenderer
 
+DELETE_REFUSED = "not deleted:"
+
 
 class PipelineMode(StrEnum):
     DRY_RUN = "dry_run"
@@ -208,9 +210,9 @@ class Pipeline:
             return
         refusal = self._delete_guard(rec) if self._delete_guard else None
         if refusal is not None:
-            self._manifest.set_last_error(meeting.meeting_id, f"not deleted: {refusal}")
+            self._manifest.set_last_error(meeting.meeting_id, f"{DELETE_REFUSED} {refusal}")
             report.failed += 1
-            report.failures.append((meeting.meeting_id, f"not deleted: {refusal}"))
+            report.failures.append((meeting.meeting_id, f"{DELETE_REFUSED} {refusal}"))
             return
         try:
             await self._repo.delete_meeting(meeting.meeting_id)

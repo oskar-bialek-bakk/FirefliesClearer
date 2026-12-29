@@ -299,3 +299,12 @@ async def test_scheduler_fires_immediately_on_first_loop(manifest_db):
     shutdown.set()
     await asyncio.wait_for(task, timeout=2.0)
     assert svc.calls == ["m1"]
+
+
+def test_refused_rows_do_not_starve_the_others(manifest_db):
+    for mid, days in (("refused", 90), ("fine", 40)):
+        manifest_db.upsert_known(_meeting(mid, days), at=NOW)
+        _walk_to_archived(manifest_db, mid, at=NOW - timedelta(days=days))
+    manifest_db.set_last_error("refused", "not deleted: damaged")
+    result = candidates_for_trickle(manifest=manifest_db, limit=1)
+    assert [r.meeting_id for r in result] == ["fine"]

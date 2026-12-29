@@ -195,3 +195,17 @@ def test_purge_counts_a_refused_deletion_as_failed(capsys):
     outcome = PurgeOutcome("m", "Title", MeetingState.ARCHIVED, "not deleted: damaged")
     _print_purge_outcomes([outcome])
     assert "failed=1" in capsys.readouterr().out
+
+
+def test_cleanup_preset_is_limited_too_when_trash_is_set(client, config):
+    text = config.read_text(encoding="utf-8")
+    old = "older_than_days = 30"
+    config.write_text(text.replace(old, old + "\nduration_below_minutes = 5", 1), encoding="utf-8")
+    assert _run(config, "daily", "--apply").exit_code == 2
+    assert client.requests == 0
+
+
+def test_config_in_a_wrong_encoding_is_a_config_error(client, config):
+    config.write_bytes(config.read_bytes() + "# \u017c".encode("cp1250"))
+    result = _run(config, "daily", "--apply")
+    assert result.exit_code == 2 and "CONFIG" in result.output

@@ -133,9 +133,14 @@ def _problem(folder: Path, source: Path, manifest: Manifest) -> str | None:
 
 
 def _same_files(source: Path, target: Path) -> bool:
-    """True if every file in *source* has an identical copy in *target*."""
+    """True if every file in *source* has an identical, separate copy in *target*.
+
+    A link back to the source is not a copy: removing the source would break it.
+    """
     return all(
-        (target / p.name).is_file() and sha256_file(p) == sha256_file(target / p.name)
+        (target / p.name).is_file()
+        and not p.samefile(target / p.name)
+        and sha256_file(p) == sha256_file(target / p.name)
         for p in source.iterdir()
     )
 

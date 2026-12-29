@@ -156,9 +156,10 @@ def _load_filters(
                 rule.matches(_SAMPLE, now=_SAMPLE.meeting_date)
         except (re.error, OverflowError, ValueError) as exc:
             raise ConfigError(f"a preset used by the daily run is invalid: {exc}") from exc
-    if filters[1] is not None and _uses_unreliable_fields(filters[1]):
+    # Both presets together decide what is deleted without an archive.
+    if filters[1] is not None and any(f and _uses_unreliable_fields(f) for f in filters):
         raise ConfigError(
-            "the trash preset of the daily run may filter only by age and title: "
+            "with trash_preset set, the daily run may filter only by age and title: "
             "Fireflies sometimes reports other fields as empty"
         )
     assert filters[0] is not None

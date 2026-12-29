@@ -31,6 +31,7 @@ from typing import Any, Protocol
 
 from firefliesclearer.core.manifest import Manifest, MeetingRecord
 from firefliesclearer.core.models import Meeting, MeetingState
+from firefliesclearer.core.pipeline import DELETE_REFUSED
 from firefliesclearer.infra.config import RunConfig
 from firefliesclearer.infra.fireflies_client import RateLimitedError
 from firefliesclearer.ports.clock import Clock
@@ -104,7 +105,14 @@ def candidates_for_trickle(*, manifest: Manifest, limit: int) -> list[MeetingRec
             if rec is None or rec.source_state == "gone":
                 continue
             candidates.append(rec)
-    candidates.sort(key=lambda r: (r.archived_at is None, r.archived_at or r.meeting_date))
+    # Rows refused by the delete guard go last, so they cannot starve the rest.
+    candidates.sort(
+        key=lambda r: (
+            (r.last_error or "").startswith(DELETE_REFUSED),
+            r.archived_at is None,
+            r.archived_at or r.meeting_date,
+        )
+    )
     return candidates[:limit]
 
 
