@@ -120,7 +120,7 @@ def test_file_added_to_source_during_the_move_blocks_removal(tmp_path):
 
     report = env.move(durability=AddsFile())
     assert (env.folders[0] / "audio.mp3").exists()
-    assert "changed" in report.failures[0][1]
+    assert "differ" in report.failures[0][1]
 
 
 def test_unknown_meeting_and_subfolder_are_left_alone(tmp_path):
@@ -151,3 +151,25 @@ def test_same_folder_is_rejected(tmp_path):
     env.target = env.source
     with pytest.raises(ValueError):
         env.move()
+
+
+def test_interrupted_removal_is_finished_by_the_next_run(tmp_path):
+    env = Env(tmp_path)
+    env.move(delete=False)
+    (env.folders[0] / "audio.mp3").unlink()
+    report = env.move()
+    assert (report.removed, report.failures) == (2, [])
+    assert not env.folders[0].exists()
+
+
+def test_copy_changed_in_the_cloud_blocks_removal(tmp_path):
+    env = Env(tmp_path)
+    copy = env.copy_of(env.folders[0]) / "audio.mp3"
+
+    class ChangesCopy(Uploaded):
+        def is_durable(self, path: Path) -> bool:
+            copy.write_bytes(b"changed elsewhere")
+            return True
+
+    report = env.move(durability=ChangesCopy())
+    assert env.folders[0].exists() and len(report.failures) == 1

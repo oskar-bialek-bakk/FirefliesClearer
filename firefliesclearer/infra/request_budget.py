@@ -16,7 +16,9 @@ class BudgetExhaustedError(RateLimitedError):
 
 
 class BudgetedRepository:
-    """Counts every request and remembers whether Fireflies refused one.
+    """Counts every HTTP attempt and remembers whether one was refused.
+
+    ``rate_limited`` covers both a refusal by Fireflies and a used-up budget.
 
     ``Pipeline`` turns exceptions into per-meeting failures, so callers read
     ``rate_limited`` here instead of waiting for a ``RateLimitedError``.
@@ -24,6 +26,7 @@ class BudgetedRepository:
 
     def __init__(self, client: FirefliesClient, *, max_requests: int) -> None:
         self._client = client
+        client.on_request = self._spend
         self._max = max_requests
         self.used = 0
         self.rate_limited = False
@@ -39,7 +42,6 @@ class BudgetedRepository:
     async def list_meetings_page(
         self, *, skip: int, limit: int, to_date: datetime | None = None
     ) -> AsyncIterator[Meeting]:
-        self._spend()
         try:
             async for meeting in self._client.list_meetings_page(
                 skip=skip, limit=limit, to_date=to_date
@@ -59,11 +61,6 @@ class BudgetedRepository:
         return await self._call(self._client.ping_user())
 
     async def _call[T](self, operation: Coroutine[Any, Any, T]) -> T:
-        try:
-            self._spend()
-        except BudgetExhaustedError:
-            operation.close()
-            raise
         try:
             return await operation
         except RateLimitedError:

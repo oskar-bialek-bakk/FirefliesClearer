@@ -13,8 +13,10 @@ from fastapi import HTTPException, Request
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
 from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
 from firefliesclearer.infra.config import load_config
+from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
 from firefliesclearer.infra.system_clock import SystemClock
 from firefliesclearer.web.lifecycle import HeartbeatTracker, ShutdownCoordinator
@@ -128,6 +130,9 @@ async def get_deps(request: Request) -> SimpleNamespace:
         renderer=renderer,
         clock=clock,
         user_email=user_email,
+        delete_guard=(
+            ArchiveGuard(OneDriveDurability()) if config.archive.require_cloud_sync else None
+        ),
     )
     # Phase 6: cache adapter is unconditional. The [sync] flag now only
     # controls whether the scheduler runs (see below). The read path is

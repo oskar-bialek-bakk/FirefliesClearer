@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -40,12 +40,16 @@ class Pipeline:
         renderer: SummaryRenderer,
         clock: Clock,
         user_email: str | None = None,
+        delete_guard: Callable[[MeetingRecord], str | None] | None = None,
     ) -> None:
         self._repo = repository
         self._manifest = manifest
         self._archiver = archiver
         self._renderer = renderer
         self._clock = clock
+        # Returns why a record must not be deleted yet, or None. A refused
+        # record keeps its state and no API call is made.
+        self._delete_guard = delete_guard
         # Lower-cased copy used for case-insensitive comparison in
         # ``_archive``. None means "skip the host check" — both for backward
         # compatibility with existing call sites that don't know the user's
@@ -201,6 +205,11 @@ class Pipeline:
         # DELETED_FAILED is a valid retry entry: the archive on disk is intact
         # and verified, only the upstream API call failed last time.
         if rec is None or rec.state not in (MeetingState.ARCHIVED, MeetingState.DELETED_FAILED):
+            return
+        refusal = self._delete_guard(rec) if self._delete_guard else None
+        if refusal is not None:
+            report.failed += 1
+            report.failures.append((meeting.meeting_id, f"not deleted: {refusal}"))
             return
         try:
             await self._repo.delete_meeting(meeting.meeting_id)

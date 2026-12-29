@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import tomllib
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -90,6 +92,30 @@ def test_limit_already_used_up_is_not_an_error(client, config):
     result = _run(config, "daily", "--apply")
     assert result.exit_code == 0 and "nothing was deleted" in result.output
     assert client.deleted == []
+
+
+def test_own_budget_used_up_during_refresh_is_not_an_error(client, config):
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("[daily]", "[daily]\nmax_requests = 1"), encoding="utf-8")
+    result = _run(config, "daily", "--apply")
+    assert result.exit_code == 0 and "nothing was deleted" in result.output
+
+
+def test_renamed_meeting_is_judged_by_its_current_title(client, config):
+    client.quota = 3  # account, meeting list, end of list
+    _run(config, "daily", "--apply")
+    client.meetings = [replace(m, title="Workshop") for m in client.meetings]
+    client.quota = 100
+    assert _run(config, "daily", "--apply").exit_code == 0
+    assert sorted(client.fetched) == ["d", "w"]
+
+
+def test_titles_outside_the_ansi_code_page_can_be_printed(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    _common.use_utf8_output()
+    print("Spotkanie wdrożeniowe", flush=True)
+    assert "wdrożeniowe" in raw.getvalue().decode("utf-8")
 
 
 def test_open_app_skips_the_run(client, config):

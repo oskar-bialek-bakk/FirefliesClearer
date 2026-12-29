@@ -5,7 +5,8 @@ Order of work, cheapest first, oldest meeting first, earlier failures last:
 2. trash: deleted without an archive (1 request),
 3. everything else: archive, then delete (2 requests).
 
-Whatever does not fit in today's budget waits for the next run.
+Each stage stops on its own after three failures in a row, so rows that can
+never be processed do not block the other stages. Whatever does not fit in today's budget waits for the next run.
 """
 
 from __future__ import annotations
@@ -14,22 +15,20 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
-from pathlib import Path
 from typing import Protocol, cast
 
 from firefliesclearer.application.scan_service import ScanFilters, ScanService
-from firefliesclearer.core.archiver import REQUIRED_FILES, archive_problem
 from firefliesclearer.core.manifest import Manifest, MeetingRecord
 from firefliesclearer.core.models import Meeting, MeetingState
 from firefliesclearer.core.pipeline import Pipeline
 from firefliesclearer.core.rules import Rule, RuleEngine
 from firefliesclearer.ports.clock import Clock
-from firefliesclearer.ports.file_durability import FileDurability
 
 MIN_AGE_FLOOR_DAYS = 21
 MAX_ARCHIVE_ATTEMPTS = 5
 MAX_CONSECUTIVE_FAILURES = 3
 _POLL_SECONDS = 5.0
+_LIMIT_REASON = "request_limit_reached"
 
 _DELETABLE = (MeetingState.ARCHIVED, MeetingState.DELETED_FAILED)
 
@@ -43,6 +42,12 @@ class RequestBudget(Protocol):
     async def delete_meeting(self, meeting_id: str) -> None: ...
 
 
+class ArchiveCheck(Protocol):
+    def is_uploaded(self, record: MeetingRecord) -> bool: ...
+
+    def damage(self, record: MeetingRecord) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class DailyPlan:
     """Meetings to process, each group ordered oldest first."""
@@ -51,10 +56,7 @@ class DailyPlan:
     trash: tuple[Meeting, ...] = ()
     to_archive: tuple[Meeting, ...] = ()
     given_up: tuple[Meeting, ...] = ()
-
-    @property
-    def requests_needed(self) -> int:
-        return len(self.to_delete) + len(self.trash) + 2 * len(self.to_archive)
+    requests_needed: int = 0
 
 
 @dataclass(slots=True)
@@ -75,7 +77,7 @@ class DailyCleanupService:
         manifest: Manifest,
         pipeline: Pipeline,
         budget: RequestBudget,
-        durability: FileDurability,
+        archive_check: ArchiveCheck,
         clock: Clock,
         user_email: str | None,
         min_age_days: int = MIN_AGE_FLOOR_DAYS,
@@ -85,7 +87,7 @@ class DailyCleanupService:
         self._manifest = manifest
         self._pipeline = pipeline
         self._budget = budget
-        self._durability = durability
+        self._archive_check = archive_check
         self._clock = clock
         self._user_email = user_email.lower() if user_email else None
         self._min_age = timedelta(days=max(min_age_days, MIN_AGE_FLOOR_DAYS))
@@ -136,6 +138,9 @@ class DailyCleanupService:
             trash=tuple(trashed),
             to_archive=tuple(to_archive),
             given_up=tuple(given_up),
+            requests_needed=len(to_delete)
+            + sum(not self._is_non_host(m) for m in trashed)
+            + sum(self._archive_cost(m) for m in to_archive),
         )
 
     async def run(self, plan: DailyPlan) -> DailyReport:
@@ -172,8 +177,7 @@ class DailyCleanupService:
             # Keep one request in reserve for deleting each meeting archived so
             # far, so the budget is not spent on archives nobody deletes today.
             reserved = len(pending)
-            needed = 1 if self._is_non_host(meeting) else 2
-            if self._must_stop(report, needed=reserved + needed):
+            if self._must_stop(report, needed=reserved + self._archive_cost(meeting)):
                 break
             state = await self._pipeline.archive_one(meeting)
             if state is MeetingState.ARCHIVED:
@@ -186,6 +190,14 @@ class DailyCleanupService:
                 report.non_host.append(meeting)
             else:
                 self._fail(meeting, self._last_error(meeting, state), report)
+                if self._budget.rate_limited:
+                    # Not a failed attempt of this meeting: see _failed_attempts.
+                    self._manifest.transition(
+                        meeting.meeting_id,
+                        to=MeetingState.PENDING,
+                        at=self._clock.now(),
+                        details={"reason": _LIMIT_REASON},
+                    )
         await self._delete_archived(pending, report)
 
     async def _delete_archived(self, meetings: Sequence[Meeting], report: DailyReport) -> None:
@@ -195,14 +207,17 @@ class DailyCleanupService:
             if self._must_stop(report):
                 return
             record = self._manifest.get(meeting.meeting_id)
-            problem = self._archive_problem(record)
-            if record is None or problem is not None:
-                report.failures.append((meeting, f"archive check: {problem}"))
+            if record is None:
                 continue
-            while not self._is_durable(record) and waited < self._sync_timeout:
+            while not self._archive_check.is_uploaded(record) and waited < self._sync_timeout:
                 await self._sleep(_POLL_SECONDS)
                 waited += _POLL_SECONDS
-            if not self._is_durable(record):
+            # Checked after the wait, right before the deletion.
+            problem = self._archive_check.damage(record)
+            if problem is not None:
+                report.failures.append((meeting, f"archive check: {problem}"))
+                continue
+            if not self._archive_check.is_uploaded(record):
                 report.waiting_for_cloud.append(meeting)
                 continue
             state = await self._pipeline.purge_one(meeting)
@@ -212,28 +227,11 @@ class DailyCleanupService:
             else:
                 self._fail(meeting, self._last_error(meeting, state), report)
 
-    def _archive_problem(self, record: MeetingRecord | None) -> str | None:
-        """Re-verify the archive on disk; None means it is intact."""
-        if record is None or not record.archive_path:
-            return "no archive recorded"
-        return archive_problem(
-            Path(record.archive_path),
-            {
-                "audio": record.audio_sha256,
-                "summary": record.summary_sha256,
-                "transcript": record.transcript_sha256,
-            },
-        )
-
-    def _is_durable(self, record: MeetingRecord) -> bool:
-        folder = Path(record.archive_path or "")
-        return all(self._durability.is_durable(folder / name) for name in REQUIRED_FILES)
-
     def _must_stop(self, report: DailyReport, *, needed: int = 1) -> bool:
         if self._budget.rate_limited:
-            report.stopped = "Fireflies daily limit reached"
+            report.stopped = "request limit reached"
         elif self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-            report.stopped = f"{MAX_CONSECUTIVE_FAILURES} failures in a row"
+            report.stopped = f"a stage ended after {MAX_CONSECUTIVE_FAILURES} failures in a row"
         elif self._budget.remaining < needed:
             report.stopped = "request budget for this run is used up"
         else:
@@ -244,7 +242,7 @@ class DailyCleanupService:
         self._consecutive_failures += 1
         if self._budget.rate_limited:
             # Not this meeting's fault; it is retried on the next run.
-            report.stopped = "Fireflies daily limit reached"
+            report.stopped = "request limit reached"
             return
         report.failures.append((meeting, reason))
 
@@ -254,7 +252,12 @@ class DailyCleanupService:
 
     def _failed_attempts(self, meeting_id: str) -> int:
         log = self._manifest.state_log(meeting_id)
-        return sum(1 for entry in log if entry.to_state.value.startswith("failed_"))
+        failed = sum(entry.to_state.value.startswith("failed_") for entry in log)
+        limited = sum(entry.details == {"reason": _LIMIT_REASON} for entry in log)
+        return failed - limited
+
+    def _archive_cost(self, meeting: Meeting) -> int:
+        return 1 if self._is_non_host(meeting) else 2
 
     def _mark_deleted(self, meeting: Meeting, reason: str) -> None:
         self._manifest.transition(

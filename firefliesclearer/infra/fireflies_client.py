@@ -6,7 +6,7 @@ import asyncio
 import email.utils
 import logging
 import random
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -149,6 +149,8 @@ class FirefliesClient:
         self._retry_base = retry_base_seconds
         self._page_size = page_size
         self._timeout = timeout_seconds
+        # Called before every HTTP attempt, retries included; may raise to stop.
+        self.on_request: Callable[[], None] | None = None
 
     async def list_meetings(self, filter: MeetingFilter) -> AsyncIterator[Meeting]:
         skip = 0
@@ -295,6 +297,8 @@ class FirefliesClient:
                 op,
                 attempt,
             )
+            if self.on_request is not None:
+                self.on_request()
             try:
                 resp = await client.post(self._endpoint, json=body)
             except httpx.TimeoutException as e:

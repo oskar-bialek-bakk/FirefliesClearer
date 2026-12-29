@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import tomllib
 from collections.abc import Sequence
-from datetime import timedelta
 from pathlib import Path
 
 import typer
@@ -24,6 +23,7 @@ from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.models import Meeting
 from firefliesclearer.core.pipeline import Pipeline
 from firefliesclearer.core.sync_types import SyncMode, SyncTrigger
+from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.atomic_toml import write_atomic_toml
 from firefliesclearer.infra.config import user_config_path
 from firefliesclearer.infra.log_retention import sweep_old_logs
@@ -48,6 +48,7 @@ def daily(
     Exit codes: 0 done or stopped by the daily limit, 1 something failed,
     2 nothing was started (configuration problem or the app is open).
     """
+    _common.use_utf8_output()
     config_path = config or user_config_path()
     try:
         with LockFile(config_path.parent / ".serve.lock").acquire(url="daily run"):
@@ -74,12 +75,10 @@ async def _daily(config_path: Path, *, apply: bool) -> None:
                 typer.echo(f"STOPPED: cannot read the Fireflies account: {exc}")
                 raise typer.Exit(code=0 if budget.rate_limited else 1) from exc
             _persist_user_email(config_path, user_email)
-        last_full = deps.manifest.get_last_full_sync_run()
-        full_due = last_full is None or (
-            deps.clock.now() - last_full.started_at >= timedelta(days=7)
-        )
+        # A full pass every day: an incremental one keeps outdated titles and
+        # dates of known meetings, and those decide what gets deleted.
         outcome = await SyncService(repo=budget, manifest=deps.manifest, clock=deps.clock).run(
-            mode=SyncMode.FULL if full_due else SyncMode.INCREMENTAL,
+            mode=SyncMode.FULL,
             trigger=SyncTrigger.SCHEDULED,
         )
         if outcome.outcome != "success":
@@ -99,7 +98,7 @@ async def _daily(config_path: Path, *, apply: bool) -> None:
             user_email=user_email,
         ),
         budget=budget,
-        durability=(
+        archive_check=ArchiveGuard(
             OneDriveDurability() if cfg.archive.require_cloud_sync else LocalDiskDurability()
         ),
         clock=deps.clock,

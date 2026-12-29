@@ -25,6 +25,7 @@ def move_archive_command(
     config: Path | None = typer.Option(None, "--config"),  # noqa: B008
 ) -> None:
     """Move archived meetings from root_dir to [archive] storage_dir."""
+    _common.use_utf8_output()
     config_path = config or user_config_path()
     try:
         with LockFile(config_path.parent / ".serve.lock").acquire(url="move-archive"):

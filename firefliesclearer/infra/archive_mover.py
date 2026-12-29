@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from firefliesclearer.core.archiver import archive_problem
+from firefliesclearer.core.archiver import REQUIRED_FILES, archive_problem
 from firefliesclearer.core.manifest import Manifest
 from firefliesclearer.infra.fs import sha256_file
 from firefliesclearer.ports.file_durability import FileDurability
@@ -53,17 +53,19 @@ def move_archive(
     if source_root == target_root:
         raise ValueError("source and target are the same folder")
     report = MoveReport()
-    verified: list[tuple[Path, Path, dict[str, tuple[int, int]]]] = []
+    verified: list[tuple[Path, Path]] = []
     folders = list(meeting_folders(source_root))
     for number, source in enumerate(folders, start=1):
         target = target_root / source.relative_to(source_root)
         try:
-            problem = _source_problem(source, manifest)
+            if _is_leftover(source, target, manifest):
+                report.already_there += 1
+                verified.append((source, target))
+                continue
+            problem = _problem(source, source, manifest)
             if problem is not None:
                 report.failures.append((source, problem))
                 continue
-            # Taken before hashing, so a later change to the source is noticed.
-            snapshot = _snapshot(source)
             if _copy_folder(source, target, staging_dir):
                 report.copied += 1
             else:
@@ -72,7 +74,7 @@ def move_archive(
         except OSError as e:
             report.failures.append((source, str(e)))
             continue
-        verified.append((source, target, snapshot))
+        verified.append((source, target))
         if number % 25 == 0 or number == len(folders):
             on_progress(f"copied and compared {number}/{len(folders)}")
 
@@ -80,8 +82,8 @@ def move_archive(
         return report
 
     waited = 0.0
-    for source, target, snapshot in verified:
-        copies = [target / name for name in snapshot]
+    for source, target in verified:
+        copies = [target / name for name in REQUIRED_FILES]
         while waited < upload_timeout_seconds and not all(map(durability.is_durable, copies)):
             sleep(_POLL_SECONDS)
             waited += _POLL_SECONDS
@@ -89,11 +91,12 @@ def move_archive(
             report.not_uploaded.append(source)
             continue
         try:
-            if _snapshot(source) != snapshot:
-                report.failures.append((source, "source changed after it was copied"))
+            # Both sides may have changed during the upload.
+            if _problem(target, source, manifest) or not _same_files(source, target):
+                report.failures.append((source, "source and copy differ, nothing removed"))
                 continue
-            for name in snapshot:
-                (source / name).unlink()
+            for file in list(source.iterdir()):
+                file.unlink()
             for folder in (source, source.parent, source.parent.parent):
                 if any(folder.iterdir()):
                     break
@@ -111,14 +114,15 @@ def _meeting_id(folder: Path) -> str:
     return folder.name.rsplit("_", 1)[-1]
 
 
-def _source_problem(source: Path, manifest: Manifest) -> str | None:
+def _problem(folder: Path, source: Path, manifest: Manifest) -> str | None:
+    """Check *folder* against the checksums recorded for the *source* meeting."""
     if any(not p.is_file() for p in source.iterdir()):
         return "contains an unexpected subfolder"
     record = manifest.get(_meeting_id(source))
     if record is None:
         return "meeting is not in the manifest"
     return archive_problem(
-        source,
+        folder,
         {
             "audio": record.audio_sha256,
             "summary": record.summary_sha256,
@@ -127,14 +131,28 @@ def _source_problem(source: Path, manifest: Manifest) -> str | None:
     )
 
 
-def _snapshot(folder: Path) -> dict[str, tuple[int, int]]:
-    return {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(folder.iterdir())}
+def _same_files(source: Path, target: Path) -> bool:
+    """True if every file in *source* has an identical copy in *target*."""
+    return all(
+        (target / p.name).is_file() and sha256_file(p) == sha256_file(target / p.name)
+        for p in source.iterdir()
+    )
+
+
+def _is_leftover(source: Path, target: Path, manifest: Manifest) -> bool:
+    """True if an earlier run was interrupted while removing *source*."""
+    if all((source / name).exists() for name in REQUIRED_FILES):
+        return False
+    return _problem(target, source, manifest) is None and _same_files(source, target)
 
 
 def _copy_folder(source: Path, target: Path, staging_dir: Path) -> bool:
     """Copy missing files and compare all of them. True if anything was copied."""
     target.mkdir(parents=True, exist_ok=True)
     staging_dir.mkdir(parents=True, exist_ok=True)
+    if staging_dir.stat().st_dev != target.stat().st_dev:
+        # os.replace is atomic only within one volume.
+        staging_dir = target.parent
     copied = False
     for file in sorted(source.iterdir()):
         destination = target / file.name
@@ -145,10 +163,7 @@ def _copy_folder(source: Path, target: Path, staging_dir: Path) -> bool:
                 shutil.copy2(file, partial)
                 if sha256_file(partial) != checksum:
                     raise OSError(f"{file.name}: copy differs from the source")
-                if partial.stat().st_dev == target.stat().st_dev:
-                    os.replace(partial, destination)
-                else:
-                    shutil.copy2(partial, destination)
+                os.replace(partial, destination)
             copied = True
         if sha256_file(destination) != checksum:
             raise OSError(f"{file.name}: a different file already exists at the target")

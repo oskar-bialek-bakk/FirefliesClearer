@@ -49,9 +49,9 @@ Cleanup wizard reads come from a local SQLite mirror (`manifest.db`), not the li
 ## Unattended run and OneDrive storage
 
 - `firefliesclearer daily` (dry run by default, `--apply` to act) is started by a scheduled Claude task. It holds the same `.serve.lock` as `serve`, so it skips the day when the web app is open.
-- Every request goes through `infra/request_budget.py:BudgetedRepository` (`[daily] max_requests`, default 45 of the 50 allowed per day). `Pipeline` swallows `RateLimitedError`, so check `budget.rate_limited`, not exceptions.
+- Every request goes through `infra/request_budget.py:BudgetedRepository` (`[daily] max_requests`, default 45 of the 50 allowed per day). `Pipeline` swallows `RateLimitedError`, so check `budget.rate_limited`, not exceptions. HTTP retries count too (`FirefliesClient.on_request`).
 - `[archive] storage_dir` holds the meeting files, `root_dir` keeps `manifest.db`, logs and staging. Never put `manifest.db` in a OneDrive folder.
-- With `[archive] require_cloud_sync = true`, the daily run and `move-archive --delete-source` delete only after OneDrive reports each file as uploaded (`infra/onedrive.py`).
+- With `[archive] require_cloud_sync = true`, nothing archived is deleted, by `Pipeline` (via `delete_guard`), the daily run or `move-archive --delete-source`, until OneDrive reports each file as uploaded and checksums match (`infra/archive_guard.py`, `infra/onedrive.py`).
 
 ## Boundaries
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -80,8 +80,7 @@ class Archiver:
             raise ArchiveDriftError(f"Canonical dir already exists: {target}")
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        staging = self._staging_root or target.parent
-        staging.mkdir(parents=True, exist_ok=True)
+        staging = self._staging_dir(target.parent)
         with tempfile.TemporaryDirectory(prefix=f"{meeting.meeting_id}.", dir=staging) as tmpdir:
             tmp_path = Path(tmpdir)
             self._write_audio(tmp_path, bundle)
@@ -93,8 +92,17 @@ class Archiver:
                 "summary": sha256_file(tmp_path / "summary.pdf"),
                 "transcript": sha256_file(tmp_path / "transcript.md"),
             }
-            shutil.move(str(tmp_path), str(target))
+            os.rename(tmp_path, target)
         return ArchiveResult(archive_dir=target, sha256s=shas)
+
+    def _staging_dir(self, target_parent: Path) -> Path:
+        """Staging must share a volume with the target, so the rename is atomic."""
+        if self._staging_root is None:
+            return target_parent
+        self._staging_root.mkdir(parents=True, exist_ok=True)
+        if self._staging_root.stat().st_dev != target_parent.stat().st_dev:
+            return target_parent
+        return self._staging_root
 
     def verify(self, archive_dir: Path) -> bool:
         if not archive_dir.exists():

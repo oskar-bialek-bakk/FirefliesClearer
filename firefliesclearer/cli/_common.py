@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
+from io import TextIOWrapper
 from pathlib import Path
 
 from rich.console import Console
@@ -10,6 +12,7 @@ from rich.console import Console
 from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
 from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.config import (
     AppConfig,
     load_config,
@@ -17,11 +20,19 @@ from firefliesclearer.infra.config import (
 )
 from firefliesclearer.infra.fireflies_client import FirefliesClient
 from firefliesclearer.infra.manifest_backed_repo import ManifestBackedRepository
+from firefliesclearer.infra.onedrive import OneDriveDurability
 from firefliesclearer.infra.pdf_renderer import ReportlabSummaryRenderer
 from firefliesclearer.infra.system_clock import SystemClock
 from firefliesclearer.ports.clock import Clock
 
 console = Console()
+
+
+def use_utf8_output() -> None:
+    """Make redirected output safe for meeting titles outside the ANSI code page."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 @dataclass
@@ -63,6 +74,9 @@ def build_deps(*, config_override: Path | None = None) -> Deps:
         renderer=renderer,
         clock=clock,
         user_email=cfg.fireflies.user_email,
+        delete_guard=(
+            ArchiveGuard(OneDriveDurability()) if cfg.archive.require_cloud_sync else None
+        ),
     )
     # Phase 6: cache adapter is unconditional; the [sync] flag now only
     # controls whether the scheduler runs.

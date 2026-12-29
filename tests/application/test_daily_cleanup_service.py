@@ -17,6 +17,8 @@ from firefliesclearer.core.archiver import Archiver
 from firefliesclearer.core.manifest import Manifest
 from firefliesclearer.core.models import Meeting, MeetingState
 from firefliesclearer.core.pipeline import Pipeline
+from firefliesclearer.infra import archive_guard
+from firefliesclearer.infra.archive_guard import ArchiveGuard
 from firefliesclearer.infra.request_budget import BudgetedRepository
 from tests.fakes.fake_fireflies_client import FakeFirefliesClient
 from tests.fakes.fake_renderer import FakeSummaryRenderer
@@ -82,7 +84,7 @@ class Env:
             manifest=self.manifest,
             pipeline=self.pipeline,
             budget=self.budget,
-            durability=self.durability,
+            archive_check=ArchiveGuard(self.durability),
             clock=clock,
             user_email="Me@X.com",
             min_age_days=min_age_days,
@@ -159,7 +161,7 @@ async def test_rate_limit_stops_the_run_without_reporting_failures(tmp_path):
     report = await env.run()
     assert env.client.deleted == ["d0", "d1"]
     assert report.failures == []
-    assert report.stopped == "Fireflies daily limit reached"
+    assert report.stopped == "request limit reached"
     assert env.state("d2") is MeetingState.KNOWN
 
 
@@ -226,7 +228,7 @@ async def test_failing_rows_go_last_and_do_not_block_healthy_ones(tmp_path):
     env = Env(tmp_path, meetings)
     env.client.broken = {"bad0", "bad1", "bad2"}
     first = await env.run()
-    assert first.stopped == "3 failures in a row"
+    assert first.stopped is not None and "3 failures" in first.stopped
     assert env.client.deleted == []
     await env.run()
     assert env.client.deleted == ["good"]
@@ -256,3 +258,58 @@ def test_plan_counts_requests_and_rejects_empty_filters(tmp_path):
         env.service.plan(cleanup=ScanFilters(), trash=None)
     with pytest.raises(ValueError):
         env.service.plan(cleanup=CLEANUP, trash=ScanFilters())
+
+
+async def test_hitting_the_limit_is_not_a_failed_attempt(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], quota=0)
+    for _ in range(MAX_ARCHIVE_ATTEMPTS + 1):
+        await env.run()
+        env.budget.rate_limited = False
+    env.client.quota = 100
+    await env.run()
+    assert env.client.deleted == ["w"]
+
+
+async def test_archive_changed_while_waiting_for_upload_is_not_deleted(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], durability=Durability(polls_needed=1))
+    original_sleep = env.durability.sleep
+
+    async def sleep(seconds: float) -> None:
+        next(tmp_path.rglob("audio.mp3")).write_bytes(b"changed elsewhere")
+        await original_sleep(seconds)
+
+    env.service._sleep = sleep
+    report = await env.run()
+    assert env.client.deleted == [] and "checksum" in report.failures[0][1]
+
+
+async def test_unreadable_archive_does_not_stop_the_others(tmp_path, monkeypatch):
+    env = Env(tmp_path, [_meeting("bad", 50), _meeting("ok", 40)])
+    real = archive_guard.archive_problem
+
+    def problem(folder, expected):
+        if folder.name.endswith("_bad"):
+            raise PermissionError("locked")
+        return real(folder, expected)
+
+    monkeypatch.setattr(archive_guard, "archive_problem", problem)
+    report = await env.run()
+    assert env.client.deleted == ["ok"] and "locked" in report.failures[0][1]
+
+
+async def test_requests_needed_knows_meetings_hosted_by_others(tmp_path):
+    other = "other@x.com"
+    env = Env(
+        tmp_path, [_meeting("d", 40, title="daily", host=other), _meeting("w", 40, host=other)]
+    )
+    assert env.service.plan(cleanup=CLEANUP, trash=TRASH).requests_needed == 1
+
+
+async def test_pipeline_guard_refuses_without_calling_the_api(tmp_path):
+    env = Env(tmp_path, [_meeting("w", 40)], durability=Durability(polls_needed=1))
+    await env.pipeline.archive_one(_meeting("w", 40))
+    env.pipeline._delete_guard = ArchiveGuard(env.durability)
+    assert await env.pipeline.purge_one(_meeting("w", 40)) is MeetingState.ARCHIVED
+    assert env.client.deleted == []
+    env.durability.polls = 1
+    assert await env.pipeline.purge_one(_meeting("w", 40)) is MeetingState.DELETED

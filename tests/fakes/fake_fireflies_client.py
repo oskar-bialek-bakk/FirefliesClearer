@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 
 from firefliesclearer.core.models import ArtifactBundle, Meeting
@@ -17,8 +17,11 @@ class FakeFirefliesClient:
         self.deleted: list[str] = []
         self.fetched: list[str] = []
         self.requests = 0
+        self.on_request: Callable[[], None] | None = None
 
     def _request(self) -> None:
+        if self.on_request is not None:
+            self.on_request()
         if self.requests >= self.quota:
             raise RateLimitedError("too many requests")
         self.requests += 1
